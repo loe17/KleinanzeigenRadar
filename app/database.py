@@ -1238,7 +1238,7 @@ def recheck_existing_results_for_search(search_id: int) -> Dict[str, int]:
     if not search:
         return {"kept": 0, "removed": 0}
 
-    from app.scraper import matches_keywords
+    from app.scraper import matches_keywords, detect_ad_country
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM results WHERE search_id = ?", (search_id,))
@@ -1285,11 +1285,18 @@ def recheck_existing_results_for_search(search_id: int) -> Dict[str, int]:
             continue
 
         allowed_countries = search.get("countries") or ["DE"]
-        item_country = (r.get("country") or "DE").upper()
-        if item_country not in allowed_countries:
+        stored_country = (r.get("country") or "DE").upper()
+        detected_country = detect_ad_country(
+            location=r.get("location", ""),
+            default_country=stored_country,
+            price_text=r.get("price", "")
+        )
+        if detected_country not in allowed_countries:
             cursor.execute("DELETE FROM results WHERE id = ?", (res_id,))
             removed += 1
             continue
+        if detected_country != stored_country:
+            cursor.execute("UPDATE results SET country = ? WHERE id = ?", (detected_country, res_id))
 
         # 4. Suchbegriffe & Ausschlusskriterien prüfen
         matched, reason = matches_keywords(

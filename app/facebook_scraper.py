@@ -118,7 +118,7 @@ def scrape_facebook_marketplace(
             seen_ids.add(fbid)
 
             text_content = a_elem.get_text(separator=" ", strip=True)
-            price_match = re.search(r'([\d.,]+\s*€|€\s*[\d.,]+|Kostenlos)', text_content, re.IGNORECASE)
+            price_match = re.search(r'([\d.,]+\s*(?:€|\$|£|CHF|zł)|(?:€|\$|£|US\$|CA\$|CHF)\s*[\d.,]+|Kostenlos)', text_content, re.IGNORECASE)
             price_text = price_match.group(0).strip() if price_match else "VB"
             num_price = parse_fb_price(price_text)
 
@@ -166,6 +166,7 @@ def _extract_fb_listings_from_json(obj: Any, results: List[Dict[str, Any]], seen
                 title = obj.get("marketplace_listing_title") or obj.get("title") or "Angebot auf Facebook"
                 price_obj = obj.get("listing_price") or {}
                 price_formatted = price_obj.get("formatted_amount") or obj.get("formatted_price") or "VB"
+                currency = str(price_obj.get("currency") or "").strip().upper()
                 num_price = parse_fb_price(price_formatted)
                 img_url = ""
                 img_obj = obj.get("primary_listing_photo") or obj.get("image") or {}
@@ -173,17 +174,27 @@ def _extract_fb_listings_from_json(obj: Any, results: List[Dict[str, Any]], seen
                     img_url = img_obj.get("image", {}).get("uri") or img_obj.get("uri") or ""
 
                 loc_name = ""
+                country_hint = ""
                 loc_obj = obj.get("location") or {}
                 if isinstance(loc_obj, dict):
-                    loc_name = loc_obj.get("reverse_geocode", {}).get("city") or loc_obj.get("name") or ""
+                    rev = loc_obj.get("reverse_geocode") or {}
+                    city = rev.get("city") or loc_obj.get("name") or ""
+                    state = rev.get("state") or ""
+                    country_hint = str(rev.get("country_alpha_two") or rev.get("country") or "").strip().upper()
+                    if city and state and state.lower() not in city.lower():
+                        loc_name = f"{city}, {state}"
+                    else:
+                        loc_name = city or state
 
                 results.append({
                     "adid": f"fb_{fbid}",
                     "title": title,
                     "price_text": price_formatted,
+                    "currency": currency,
                     "numeric_price": num_price,
                     "shipping_possible": True,
                     "location": loc_name or "Facebook Marketplace",
+                    "country_hint": country_hint,
                     "thumbnail": img_url,
                     "url": f"https://www.facebook.com/marketplace/item/{fbid}/",
                     "description": obj.get("redacted_description", {}).get("text") or title,

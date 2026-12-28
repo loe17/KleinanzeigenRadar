@@ -32,13 +32,62 @@ SUPPORTED_COUNTRIES: Dict[str, Dict[str, Any]] = {
 }
 
 
-def detect_ad_country(location: str, default_country: str = "DE") -> str:
-    """Erkennt das Land einer Anzeige anhand des Standort-Strings (Standard: DE)."""
+_US_STATE_ABBREVS = {
+    "al", "ak", "az", "ar", "ca", "co", "ct", "dc", "fl", "ga", "hi", "id", "il",
+    "in", "ia", "ks", "ky", "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt",
+    "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri",
+    "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy"
+}
+
+
+def detect_ad_country(
+    location: str,
+    default_country: str = "DE",
+    price_text: str = "",
+    currency: str = "",
+    country_hint: str = ""
+) -> str:
+    """
+    Erkennt das Land einer Anzeige anhand von explizitem Country-Hint, Währung ($, £, CHF, ...),
+    US-Bundesstaaten, PLZ-Präfixen und Standort-Markern (Standard: DE).
+    """
+    # 1. Expliziter 2-Buchstaben-ISO-Code (z. B. aus Facebook reverse_geocode)
+    hint = (country_hint or "").strip().upper()
+    if len(hint) == 2 and hint.isalpha():
+        return hint
+
+    # 2. Währungsprüfung (Dollar/Pfund/etc. schließen Deutschland/Eurozone zuverlässig aus)
+    cur = (currency or "").strip().upper()
+    p_low = (price_text or "").lower()
+    if cur in ("USD", "US$") or "us$" in p_low or "usd" in p_low:
+        return "US"
+    if cur in ("CAD", "CA$") or "ca$" in p_low or "cad" in p_low:
+        return "CA"
+    if cur in ("AUD", "AU$") or "au$" in p_low or "aud" in p_low:
+        return "AU"
+    if cur == "GBP" or "£" in p_low or "gbp" in p_low:
+        return "GB"
+    if "$" in p_low:
+        return "US"
+    if cur == "CHF" or "chf" in p_low or re.search(r"\bfr\.\s*\d", p_low):
+        return "CH"
+    if cur == "PLN" or "pln" in p_low or "zł" in p_low:
+        return "PL"
+    if cur == "CZK" or "czk" in p_low or "kč" in p_low:
+        return "CZ"
+    if cur == "DKK" or "dkk" in p_low:
+        return "DK"
+
     if not location:
         return default_country
     loc_low = location.lower().strip()
 
-    # Länder-Präfixe bei Postleitzahlen (z. B. A-1010, CH-8000, NL-1012, PL-00-001)
+    # 3. US-Bundesstaat-Suffix (z. B. "Compton, CA", "Reno, NV", "Montclair, NJ")
+    m_us_state = re.search(r",\s*([a-z]{2})(?:\s+\d{5})?$", loc_low)
+    if m_us_state and m_us_state.group(1) in _US_STATE_ABBREVS:
+        return "US"
+
+    # 4. Länder-Präfixe bei Postleitzahlen (z. B. A-1010, CH-8000, NL-1012, PL-00-001)
     prefix_map = {
         "a-": "AT", "at-": "AT",
         "ch-": "CH",
@@ -1066,7 +1115,11 @@ def scrape_search(
                         continue
 
                 # Länder-Filter prüfen
-                detected_country = detect_ad_country(ad.get("location", ""), default_country="DE")
+                detected_country = detect_ad_country(
+                    ad.get("location", ""),
+                    default_country="DE",
+                    price_text=ad.get("price_text", "")
+                )
                 if detected_country not in allowed_countries:
                     continue
 
@@ -1194,6 +1247,17 @@ def scrape_search(
                         if adid in all_matched:
                             continue
 
+                        # Länder- & Währungsprüfung (filtert z. B. US-Dollar-Inserate bei DE-Suche aus)
+                        detected_fb_country = detect_ad_country(
+                            location=fb_ad.get("location", ""),
+                            default_country=country_code,
+                            price_text=fb_ad.get("price_text", ""),
+                            currency=fb_ad.get("currency", ""),
+                            country_hint=fb_ad.get("country_hint", "")
+                        )
+                        if detected_fb_country not in allowed_countries:
+                            continue
+
                         # Preis-Filter
                         min_p = search.get("min_price")
                         max_p = search.get("max_price")
@@ -1234,7 +1298,7 @@ def scrape_search(
                             "status": "new",
                             "search_name": search.get("name"),
                             "published_date": "",
-                            "country": country_code
+                            "country": detected_fb_country
                         }
                         all_matched[adid] = ad_item
 

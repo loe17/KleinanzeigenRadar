@@ -557,10 +557,10 @@ class TestKleinanzeigenRadar(unittest.TestCase):
 
     def test_updater_module(self):
         from app.config import VERSION
-        self.assertEqual(VERSION, "0.5.3")
+        self.assertEqual(VERSION, "0.5.4")
         update_info = check_for_github_update()
         self.assertIn("current_version", update_info)
-        self.assertEqual(update_info["current_version"], "0.5.3")
+        self.assertEqual(update_info["current_version"], "0.5.4")
 
     def test_multi_pipe_or_syntax(self):
         search = {
@@ -1177,14 +1177,19 @@ class TestKleinanzeigenRadar(unittest.TestCase):
         s_multi = create_search({"name": "DACH Search", "query": "K2 Plus", "countries": ["DE", "AT", "CH"]})
         self.assertEqual(get_search(s_multi)["countries"], ["DE", "AT", "CH"])
 
-        # 3. Ländererkennung anhand Standort
-        self.assertEqual(detect_ad_country("10115 Berlin"), "DE")
+        # 3. Ländererkennung anhand Standort, Währung ($, £, CHF) & US-Bundesstaaten
+        self.assertEqual(detect_ad_country("10115 Berlin", price_text="1.400 €"), "DE")
         self.assertEqual(detect_ad_country("A-1010 Wien"), "AT")
         self.assertEqual(detect_ad_country("8001 Zürich, Schweiz"), "CH")
         self.assertEqual(detect_ad_country("NL-1012 Amsterdam"), "NL")
         self.assertEqual(detect_ad_country("Warschau, Polen"), "PL")
+        self.assertEqual(detect_ad_country("Montclair", price_text="1.400 $"), "US")
+        self.assertEqual(detect_ad_country("Compton, CA", price_text="1.500 €"), "US")
+        self.assertEqual(detect_ad_country("Reno", currency="USD"), "US")
+        self.assertEqual(detect_ad_country("London", price_text="950 £"), "GB")
+        self.assertEqual(detect_ad_country("Berlin", country_hint="US"), "US")
 
-        # 4. Recheck entfernt Inserate aus abgewählten Ländern
+        # 4. Recheck entfernt Inserate aus abgewählten Ländern UND Alt-Inserate mit $-Preis
         pfx = f"ctry_{int(time.time()*1000)}"
         save_result({
             "search_id": s_multi,
@@ -1205,11 +1210,22 @@ class TestKleinanzeigenRadar(unittest.TestCase):
             "platform": "facebook",
             "country": "AT"
         })
-        # Jetzt auf nur DE einschränken -> AT-Inserat wird bereinigt
+        save_result({
+            "search_id": s_multi,
+            "kleinanzeigen_id": f"{pfx}_us_legacy",
+            "title": "K2 Plus Montclair",
+            "price": "1.400 $",
+            "price_num": 1400.0,
+            "location": "Montclair",
+            "url": f"https://www.facebook.com/marketplace/item/{pfx}_us/",
+            "platform": "facebook",
+            "country": "DE"  # Simuliert Alt-Eintrag vor Update mit DEFAULT 'DE'
+        })
+        # Jetzt auf nur DE einschränken -> AT-Inserat UND US-Dollar-Inserat werden bereinigt
         update_search(s_multi, {"name": "DACH Search", "query": "K2 Plus", "countries": ["DE"]})
         rec = recheck_existing_results_for_search(s_multi)
         self.assertEqual(rec["kept"], 1)
-        self.assertEqual(rec["removed"], 1)
+        self.assertEqual(rec["removed"], 2)
         rem = get_results(search_id=s_multi)
         self.assertEqual(len(rem), 1)
         self.assertEqual(rem[0]["country"], "DE")
