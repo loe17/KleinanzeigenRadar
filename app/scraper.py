@@ -160,16 +160,113 @@ def parse_price(price_str: str) -> Optional[float]:
             return None
     return None
 
-def fetch_ad_details(ad_url: str, headers: Dict[str, str]) -> Tuple[str, List[str], str]:
-    """Ruft die Detailseite einer Anzeige ab für vollständige Beschreibung, Galerie-Bilder und Datum."""
+def _analyze_ad_page_status(resp: requests.Response, platform: str = "kleinanzeigen") -> Dict[str, Any]:
+    """Analysiert eine HTTP-Antwort einer Detailseite auf Online-/Offline-/Reserviert-Status."""
+    if resp.status_code in (404, 410):
+        return {"is_online": False, "is_reserved": False, "reason": f"HTTP {resp.status_code}"}
+    if resp.status_code != 200:
+        # Bei 429, 5xx o. ä. keine vorschnelle Offline-Markierung
+        return {"is_online": None, "is_reserved": False, "reason": f"HTTP {resp.status_code}"}
+
+    html_low = (resp.text or "").lower()
+    final_url = (resp.url or "").lower()
+
+    if platform == "facebook":
+        fb_offline_markers = (
+            "dieser inhalt ist derzeit nicht verfügbar",
+            "this content isn't available",
+            "this listing is no longer available",
+            "dieses angebot ist nicht mehr verfügbar",
+        )
+        if any(m in html_low for m in fb_offline_markers):
+            return {"is_online": False, "is_reserved": False, "reason": "Facebook-Inserat nicht mehr verfügbar"}
+        return {"is_online": True, "is_reserved": False, "reason": "online"}
+
+    # Kleinanzeigen: Redirect weg von /s-anzeige/ deutet auf gelöschte/abgelaufene Anzeige hin
+    if final_url and "/s-anzeige/" not in final_url:
+        return {"is_online": False, "is_reserved": False, "reason": "Redirect auf Übersicht (Anzeige entfernt)"}
+
+    offline_phrases = (
+        "die gewünschte anzeige ist nicht mehr verfügbar",
+        "diese anzeige ist leider nicht mehr verfügbar",
+        "diese anzeige wurde gelöscht",
+        "anzeige wurde gelöscht",
+        "anzeige ist nicht mehr online",
+        "gelöscht oder deaktiviert",
+        "die anzeige wurde deaktiviert",
+        "viewad-ad-deleted",
+        "viewad-deleted-banner",
+    )
+    if any(p in html_low for p in offline_phrases):
+        return {"is_online": False, "is_reserved": False, "reason": "Anzeige laut Kleinanzeigen gelöscht/deaktiviert"}
+
+    soup = BeautifulSoup(resp.text, "html.parser")
+    title_el = soup.find(id="viewad-title")
+    desc_el = soup.find(id="viewad-description-text")
+
+    if not title_el and not desc_el:
+        # Wenn weder Titel noch Beschreibung im DOM sind und ein Fehlerhinweis existiert
+        if "nicht mehr verfügbar" in html_low or "nicht gefunden" in html_low or "gelöscht" in html_low:
+            return {"is_online": False, "is_reserved": False, "reason": "Anzeigendetails nicht mehr vorhanden"}
+
+    is_reserved = False
+    if soup.find(id="viewad-reserved") or soup.select_one(".boxedarticle--reserved, .ad-reserved"):
+        is_reserved = True
+    elif title_el:
+        title_txt = title_el.get_text(" ", strip=True).lower()
+        if title_txt.startswith("reserviert") or "reserviert •" in title_txt:
+            is_reserved = True
+
+    return {"is_online": True, "is_reserved": is_reserved, "reason": "reserved" if is_reserved else "online"}
+
+
+def check_ad_online_status(
+    ad_url: str,
+    platform: str = "kleinanzeigen",
+    session: Optional[requests.Session] = None
+) -> Dict[str, Any]:
+    """Prüft, ob ein gespeichertes Inserat noch online, reserviert oder gelöscht ist."""
+    if not ad_url or not ad_url.startswith("http"):
+        return {"is_online": None, "is_reserved": False, "reason": "Ungültige URL"}
+
+    client = session or requests
+    headers = dict(DEFAULT_HEADERS)
+    if platform == "facebook":
+        fb_cookie = get_setting("facebook_session_cookie", "")
+        if fb_cookie and fb_cookie.strip():
+            headers["Cookie"] = fb_cookie.strip()
+
+    try:
+        resp = client.get(ad_url, headers=headers, timeout=10, allow_redirects=True)
+        return _analyze_ad_page_status(resp, platform=platform)
+    except Exception as e:
+        logger.debug(f"Verfügbarkeitsprüfung fehlgeschlagen für {ad_url}: {e}")
+        return {"is_online": None, "is_reserved": False, "reason": str(e)}
+
+
+def fetch_ad_details_extended(
+    ad_url: str,
+    headers: Dict[str, str],
+    session: Optional[requests.Session] = None
+) -> Dict[str, Any]:
+    """Ruft die Detailseite einer Anzeige ab inkl. Online-/Reserviert-Status."""
     try:
         time.sleep(random.uniform(0.1, 0.25))  # Kurze Pause
-        resp = requests.get(ad_url, headers=headers, timeout=10)
-        if resp.status_code != 200:
-            return "", [], ""
+        client = session or requests
+        resp = client.get(ad_url, headers=headers, timeout=10, allow_redirects=True)
+        status_info = _analyze_ad_page_status(resp, platform="kleinanzeigen")
+        if status_info["is_online"] is False or resp.status_code != 200:
+            return {
+                "description": "",
+                "images": [],
+                "published_date": "",
+                "is_online": status_info["is_online"],
+                "is_reserved": status_info["is_reserved"],
+                "reason": status_info["reason"]
+            }
 
         soup = BeautifulSoup(resp.text, "html.parser")
-        
+
         # Vollständige Beschreibung extrahieren
         desc_elem = soup.find(id="viewad-description-text")
         full_description = desc_elem.get_text(separator="\n", strip=True) if desc_elem else ""
@@ -198,10 +295,34 @@ def fetch_ad_details(ad_url: str, headers: Dict[str, str]) -> Tuple[str, List[st
             if date_span:
                 published_date = date_span.get_text(strip=True)
 
-        return full_description, image_urls, published_date
+        return {
+            "description": full_description,
+            "images": image_urls,
+            "published_date": published_date,
+            "is_online": status_info["is_online"],
+            "is_reserved": status_info["is_reserved"],
+            "reason": status_info["reason"]
+        }
     except Exception as e:
         logger.warning(f"Fehler beim Laden der Detailseite {ad_url}: {e}")
-        return "", [], ""
+        return {
+            "description": "",
+            "images": [],
+            "published_date": "",
+            "is_online": None,
+            "is_reserved": False,
+            "reason": str(e)
+        }
+
+
+def fetch_ad_details(
+    ad_url: str,
+    headers: Dict[str, str],
+    session: Optional[requests.Session] = None
+) -> Tuple[str, List[str], str]:
+    """Ruft die Detailseite einer Anzeige ab für vollständige Beschreibung, Galerie-Bilder und Datum."""
+    details = fetch_ad_details_extended(ad_url, headers, session=session)
+    return details["description"], details["images"], details["published_date"]
 
 def compile_keyword_pattern(term: str, case_sensitive: bool = False) -> re.Pattern:
     """Wandelt einen Such- oder Ausschlussbegriff mit optionalen Wildcards (*, ?) in ein Regex um.
@@ -458,6 +579,11 @@ def parse_articles_from_soup(soup: BeautifulSoup) -> List[Dict[str, Any]]:
                 if m_date:
                     published_date = m_date.group(1).strip()
 
+            is_reserved = (
+                "reserviert" in title.lower()
+                or bool(item.select_one(".simpletag, .badge")) and "reserviert" in item_text
+            )
+
             results.append({
                 "adid": str(adid),
                 "title": title,
@@ -468,7 +594,8 @@ def parse_articles_from_soup(soup: BeautifulSoup) -> List[Dict[str, Any]]:
                 "thumbnail": thumbnail,
                 "url": full_url,
                 "description": short_desc,
-                "published_date": published_date
+                "published_date": published_date,
+                "is_reserved": is_reserved
             })
         except Exception as e:
             logger.warning(f"Fehler beim Parsen eines Inserats: {e}")
@@ -522,11 +649,13 @@ def scrape_search(
     all_matched = {}
     total_queries = len(search_queries)
     platform_mode = (search.get("platform") or "both").lower()
+    max_pages = max(1, min(10, int(search.get("max_pages") or 2)))
+    http_session = requests.Session()
+    http_session.headers.update(DEFAULT_HEADERS)
 
     if platform_mode in ("kleinanzeigen", "both"):
         for q_idx, query_term in enumerate(search_queries, 1):
             parsed_items = []
-            max_pages = 2
             for page_num in range(1, max_pages + 1):
                 url = build_search_url_for_query(
                     query=query_term,
@@ -545,7 +674,7 @@ def scrape_search(
                         on_progress(10, f"Frage Kleinanzeigen ab: {display_q} (Seite {page_num})...", len(all_matched), 0)
 
                 try:
-                    resp = requests.get(url, headers=DEFAULT_HEADERS, timeout=12)
+                    resp = http_session.get(url, headers=DEFAULT_HEADERS, timeout=12)
                     if resp.status_code != 200:
                         logger.warning(f"Kleinanzeigen antwortete mit Status {resp.status_code} für '{query_term}' Seite {page_num}")
                         break
@@ -608,16 +737,24 @@ def scrape_search(
                     continue
 
                 published_date = ad.get("published_date", "")
+                is_reserved = bool(ad.get("is_reserved", False))
 
-                # 3. Falls noch kein Treffer, aber Volltextsuche gewünscht ist -> Detailseite abrufen
-                if not is_match and search.get("search_in_description") and ad["url"]:
-                    detailed_desc, detailed_images, detailed_date = fetch_ad_details(ad["url"], DEFAULT_HEADERS)
-                    if detailed_desc:
-                        full_description = detailed_desc
-                    if detailed_images:
-                        all_images = detailed_images
-                    if detailed_date:
-                        published_date = detailed_date
+                # 3. Detailseite abrufen, falls noch kein Treffer ODER Ausschlussbegriffe existieren
+                #    und die Kurzbeschreibung gekürzt ist (verhindert Übersehen von Ausschlusswörtern im Volltext)
+                snippet_truncated = (not full_description) or full_description.endswith("...") or len(full_description) < 160
+                need_details_for_exclude = bool(is_match and exclude_terms and search.get("search_in_description") and snippet_truncated)
+                if (not is_match or need_details_for_exclude) and search.get("search_in_description") and ad["url"]:
+                    det = fetch_ad_details_extended(ad["url"], DEFAULT_HEADERS, session=http_session)
+                    if det["is_online"] is False:
+                        continue
+                    if det["is_reserved"]:
+                        is_reserved = True
+                    if det["description"]:
+                        full_description = det["description"]
+                    if det["images"]:
+                        all_images = det["images"]
+                    if det["published_date"]:
+                        published_date = det["published_date"]
                     is_match, reason = matches_keywords(
                         search_criteria=search,
                         title=ad["title"],
@@ -627,7 +764,7 @@ def scrape_search(
                     )
 
                 # 4. Falls immer noch kein Treffer, aber Foto-Texterkennung aktiv ist -> OCR ausführen
-                if not is_match and search.get("ocr_images") and all_images:
+                if not is_match and "Ausgeschlossen" not in reason and search.get("ocr_images") and all_images:
                     ocr_text = analyze_listing_images(all_images, max_images=3)
                     is_match, reason = matches_keywords(
                         search_criteria=search,
@@ -657,7 +794,8 @@ def scrape_search(
                     "match_reason": reason,
                     "status": "new",
                     "search_name": search.get("name"),
-                    "published_date": published_date
+                    "published_date": published_date,
+                    "is_reserved": is_reserved
                 }
                 all_matched[adid] = ad_item
 
@@ -688,7 +826,8 @@ def scrape_search(
                 )
                 logger.info(f"Facebook Marketplace lieferte {len(fb_items)} Inserate für '{query_term}'")
                 for fb_ad in fb_items:
-                    adid = f"fb_{fb_ad['adid']}"
+                    raw_fbid = str(fb_ad["adid"])
+                    adid = raw_fbid if raw_fbid.startswith("fb_") else f"fb_{raw_fbid}"
                     if adid in all_matched:
                         continue
 

@@ -1,3 +1,4 @@
+import html
 import smtplib
 import ssl
 import socket
@@ -12,27 +13,37 @@ logger = logging.getLogger(__name__)
 # --- Telegram Notifier ---
 
 def send_telegram_notification(bot_token: str, chat_id: str, item: Dict[str, Any]) -> bool:
-    """Sendet eine formatierte Benachrichtigung an einen Telegram-Chat."""
+    """Sendet eine formatierte Benachrichtigung an einen Telegram-Chat (inkl. HTML-Escaping)."""
     if not bot_token or not chat_id:
         return False
 
-    title = item.get("title", "Neues Angebot")
-    price = item.get("price", "K.A.")
-    location = item.get("location", "Unbekannt")
-    url = item.get("url", "")
-    shipping = "Versand moeglich" if item.get("shipping_possible") else "Nur Abholung"
-    search_name = item.get("search_name", "Suchauftrag")
-    match_reason = item.get("match_reason", "Suchbegriff passt")
+    title = html.escape(str(item.get("title", "Neues Angebot")))
+    price = html.escape(str(item.get("price", "K.A.")))
+    location = html.escape(str(item.get("location", "Unbekannt")))
+    url = html.escape(str(item.get("url", "")), quote=True)
+    shipping = "Versand möglich" if item.get("shipping_possible") else "Nur Abholung"
+    search_name = html.escape(str(item.get("search_name", "Suchauftrag")))
+    match_reason = html.escape(str(item.get("match_reason", "Suchbegriff passt")))
     thumbnail = item.get("thumbnail_url")
+    is_price_drop = bool(item.get("is_price_drop"))
+
+    if is_price_drop:
+        old_price = html.escape(str(item.get("old_price", "")))
+        price_diff = html.escape(str(item.get("price_diff", "")))
+        header_line = "<b>[KleinanzeigenRadar] Preissenkung!</b>"
+        price_line = f"<b>Neuer Preis:</b> {price} (vorher <s>{old_price}</s>, {price_diff})"
+    else:
+        header_line = "<b>[KleinanzeigenRadar] Neuer Treffer!</b>"
+        price_line = f"<b>Preis:</b> {price}"
 
     caption = (
-        f"<b>[KleinanzeigenRadar] Neuer Treffer!</b>\n\n"
+        f"{header_line}\n\n"
         f"<b>{title}</b>\n"
-        f"<b>Preis:</b> {price}\n"
+        f"{price_line}\n"
         f"<b>Ort / Versand:</b> {location} ({shipping})\n"
         f"<b>Suchauftrag:</b> {search_name}\n"
         f"<b>Fundgrund:</b> {match_reason}\n\n"
-        f"<a href='{url}'>Direkt zur Anzeige oeffnen &gt;&gt;</a>"
+        f"<a href='{url}'>Direkt zur Anzeige öffnen &gt;&gt;</a>"
     )
 
     try:
@@ -117,16 +128,31 @@ def _send_mail_internal(smtp_settings: Dict[str, Any], item: Dict[str, Any]) -> 
     if not from_addr:
         return False, "Absender-E-Mail-Adresse fehlt."
 
-    title = item.get("title", "Neues Angebot")
-    price = item.get("price", "K.A.")
-    location = item.get("location", "Unbekannt")
-    url = item.get("url", "")
-    shipping = "Versand moeglich" if item.get("shipping_possible") else "Nur Abholung"
-    search_name = item.get("search_name", "Suchauftrag")
-    match_reason = item.get("match_reason", "")
-    thumbnail = item.get("thumbnail_url", "")
+    raw_title = str(item.get("title", "Neues Angebot"))
+    raw_price = str(item.get("price", "K.A."))
+    title = html.escape(raw_title)
+    price = html.escape(raw_price)
+    location = html.escape(str(item.get("location", "Unbekannt")))
+    url = html.escape(str(item.get("url", "")), quote=True)
+    shipping = "Versand möglich" if item.get("shipping_possible") else "Nur Abholung"
+    search_name = html.escape(str(item.get("search_name", "Suchauftrag")))
+    match_reason = html.escape(str(item.get("match_reason", "")))
+    thumbnail = html.escape(str(item.get("thumbnail_url", "")), quote=True)
+    is_price_drop = bool(item.get("is_price_drop"))
 
-    subject = f"[KleinanzeigenRadar] {title} ({price})"
+    if is_price_drop:
+        old_price = html.escape(str(item.get("old_price", "")))
+        price_diff = html.escape(str(item.get("price_diff", "")))
+        subject = f"[KleinanzeigenRadar] Preissenkung: {raw_title} ({raw_price})"
+        header_title = "KleinanzeigenRadar Preissenkung!"
+        price_block = (
+            f'<div class="price"><span style="text-decoration: line-through; color: #9ca3af; font-size: 16px; margin-right: 8px;">{old_price}</span>'
+            f'{price} <span style="font-size: 13px; color: #16a34a;">({price_diff})</span></div>'
+        )
+    else:
+        subject = f"[KleinanzeigenRadar] {raw_title} ({raw_price})"
+        header_title = "KleinanzeigenRadar Treffer"
+        price_block = f'<div class="price">{price}</div>'
 
     html_content = f"""
     <!DOCTYPE html>
@@ -146,16 +172,16 @@ def _send_mail_internal(smtp_settings: Dict[str, Any], item: Dict[str, Any]) -> 
     </head>
     <body>
       <div class="card">
-        <div class="header">KleinanzeigenRadar Treffer</div>
+        <div class="header">{header_title}</div>
         <div class="content">
           <span class="badge">Suche: {search_name}</span>
           <span class="badge">Fundgrund: {match_reason}</span>
           <h2 style="margin-top: 12px; margin-bottom: 6px; color: #111827;">{title}</h2>
-          <div class="price">{price}</div>
+          {price_block}
           <p style="margin: 6px 0;"><b>Standort:</b> {location} | <b>Versand:</b> {shipping}</p>
           {"<img class='img' src='" + thumbnail + "'>" if thumbnail else ""}
           <div style="text-align: center;">
-            <a href="{url}" class="button">Auf Kleinanzeigen ansehen</a>
+            <a href="{url}" class="button">Anzeige ansehen</a>
           </div>
         </div>
       </div>

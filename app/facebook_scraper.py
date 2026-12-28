@@ -80,21 +80,14 @@ def scrape_facebook_marketplace(
     items: List[Dict[str, Any]] = []
 
     try:
-        resp = requests.get(url, headers=headers, timeout=12)
+        session = requests.Session()
+        resp = session.get(url, headers=headers, timeout=12)
         if resp.status_code != 200:
             logger.warning(f"Facebook antwortete mit Statuscode {resp.status_code}")
             return []
 
         html = resp.text
         seen_ids = set()
-
-        matches = re.findall(r'/marketplace/item/(\d+)/', html)
-        for item_id in matches:
-            if item_id in seen_ids:
-                continue
-            seen_ids.add(item_id)
-            if len(seen_ids) >= max_items:
-                break
 
         soup = BeautifulSoup(html, "html.parser")
         

@@ -6,13 +6,22 @@ from typing import List, Dict, Any, Optional
 from app.config import DB_PATH
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 def init_db():
     conn = get_db()
     cursor = conn.cursor()
+
+    # WAL-Modus für bessere Parallelität zwischen Hintergrund-Wächter und Web-UI
+    try:
+        cursor.execute("PRAGMA journal_mode = WAL")
+        cursor.execute("PRAGMA synchronous = NORMAL")
+    except Exception:
+        pass
 
     # Tabelle für Suchaufträge
     cursor.execute("""
@@ -35,7 +44,11 @@ def init_db():
         interval_minutes INTEGER DEFAULT 15,
         last_run TEXT,
         created_at TEXT NOT NULL,
-        terms_json TEXT DEFAULT '[]'
+        terms_json TEXT DEFAULT '[]',
+        platform TEXT DEFAULT 'both',
+        max_pages INTEGER DEFAULT 2,
+        silent_initial_scan INTEGER DEFAULT 1,
+        notify_price_drop INTEGER DEFAULT 1
     );
     """)
 
@@ -46,13 +59,19 @@ def init_db():
         cursor.execute("ALTER TABLE searches ADD COLUMN terms_json TEXT DEFAULT '[]'")
     if "platform" not in columns:
         cursor.execute("ALTER TABLE searches ADD COLUMN platform TEXT DEFAULT 'both'")
+    if "max_pages" not in columns:
+        cursor.execute("ALTER TABLE searches ADD COLUMN max_pages INTEGER DEFAULT 2")
+    if "silent_initial_scan" not in columns:
+        cursor.execute("ALTER TABLE searches ADD COLUMN silent_initial_scan INTEGER DEFAULT 1")
+    if "notify_price_drop" not in columns:
+        cursor.execute("ALTER TABLE searches ADD COLUMN notify_price_drop INTEGER DEFAULT 1")
 
-    # Tabelle für gefundene Inserate
+    # Tabelle für gefundene Inserate (UNIQUE pro Suchauftrag + Inserat-ID)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS results (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         search_id INTEGER NOT NULL,
-        kleinanzeigen_id TEXT UNIQUE NOT NULL,
+        kleinanzeigen_id TEXT NOT NULL,
         title TEXT NOT NULL,
         price TEXT,
         price_num REAL,
@@ -69,6 +88,18 @@ def init_db():
         notified_telegram INTEGER DEFAULT 0,
         notified_email INTEGER DEFAULT 0,
         found_at TEXT NOT NULL,
+        price_history TEXT DEFAULT '[]',
+        published_date TEXT DEFAULT '',
+        platform TEXT DEFAULT 'kleinanzeigen',
+        notes TEXT DEFAULT '',
+        deal_score_json TEXT DEFAULT '{}',
+        safety_score_json TEXT DEFAULT '{}',
+        negotiation_json TEXT DEFAULT '{}',
+        is_online INTEGER DEFAULT 1,
+        is_reserved INTEGER DEFAULT 0,
+        last_seen_at TEXT DEFAULT '',
+        offline_detected_at TEXT DEFAULT '',
+        UNIQUE(search_id, kleinanzeigen_id),
         FOREIGN KEY (search_id) REFERENCES searches(id) ON DELETE CASCADE
     );
     """)
@@ -90,6 +121,90 @@ def init_db():
         cursor.execute("ALTER TABLE results ADD COLUMN safety_score_json TEXT DEFAULT '{}'")
     if "negotiation_json" not in res_columns:
         cursor.execute("ALTER TABLE results ADD COLUMN negotiation_json TEXT DEFAULT '{}'")
+    if "is_online" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN is_online INTEGER DEFAULT 1")
+    if "is_reserved" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN is_reserved INTEGER DEFAULT 0")
+    if "last_seen_at" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN last_seen_at TEXT DEFAULT ''")
+    if "offline_detected_at" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN offline_detected_at TEXT DEFAULT ''")
+
+    # Migration: Globales UNIQUE auf kleinanzeigen_id -> UNIQUE(search_id, kleinanzeigen_id)
+    table_sql_row = cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='results'"
+    ).fetchone()
+    table_sql = (table_sql_row[0] if table_sql_row and table_sql_row[0] else "")
+    if "kleinanzeigen_id TEXT UNIQUE" in table_sql and "UNIQUE(search_id, kleinanzeigen_id)" not in table_sql:
+        cursor.execute("PRAGMA foreign_keys = OFF")
+        cursor.execute("""
+        CREATE TABLE results_migrated (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            search_id INTEGER NOT NULL,
+            kleinanzeigen_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            price TEXT,
+            price_num REAL,
+            location TEXT,
+            distance TEXT,
+            shipping_possible INTEGER DEFAULT 0,
+            url TEXT NOT NULL,
+            thumbnail_url TEXT,
+            images_json TEXT DEFAULT '[]',
+            description TEXT,
+            ocr_text TEXT DEFAULT '',
+            match_reason TEXT,
+            status TEXT DEFAULT 'new',
+            notified_telegram INTEGER DEFAULT 0,
+            notified_email INTEGER DEFAULT 0,
+            found_at TEXT NOT NULL,
+            price_history TEXT DEFAULT '[]',
+            published_date TEXT DEFAULT '',
+            platform TEXT DEFAULT 'kleinanzeigen',
+            notes TEXT DEFAULT '',
+            deal_score_json TEXT DEFAULT '{}',
+            safety_score_json TEXT DEFAULT '{}',
+            negotiation_json TEXT DEFAULT '{}',
+            is_online INTEGER DEFAULT 1,
+            is_reserved INTEGER DEFAULT 0,
+            last_seen_at TEXT DEFAULT '',
+            offline_detected_at TEXT DEFAULT '',
+            UNIQUE(search_id, kleinanzeigen_id),
+            FOREIGN KEY (search_id) REFERENCES searches(id) ON DELETE CASCADE
+        );
+        """)
+        cursor.execute("""
+        INSERT INTO results_migrated (
+            id, search_id, kleinanzeigen_id, title, price, price_num,
+            location, distance, shipping_possible, url, thumbnail_url,
+            images_json, description, ocr_text, match_reason,
+            status, notified_telegram, notified_email, found_at,
+            price_history, published_date, platform, notes,
+            deal_score_json, safety_score_json, negotiation_json,
+            is_online, is_reserved, last_seen_at, offline_detected_at
+        )
+        SELECT
+            id, search_id, kleinanzeigen_id, title, price, price_num,
+            location, distance, shipping_possible, url, thumbnail_url,
+            images_json, description, ocr_text, match_reason,
+            status, notified_telegram, notified_email, found_at,
+            COALESCE(price_history, '[]'), COALESCE(published_date, ''),
+            COALESCE(platform, 'kleinanzeigen'), COALESCE(notes, ''),
+            COALESCE(deal_score_json, '{}'), COALESCE(safety_score_json, '{}'),
+            COALESCE(negotiation_json, '{}'),
+            COALESCE(is_online, 1), COALESCE(is_reserved, 0),
+            COALESCE(last_seen_at, found_at), COALESCE(offline_detected_at, '')
+        FROM results;
+        """)
+        cursor.execute("DROP TABLE results")
+        cursor.execute("ALTER TABLE results_migrated RENAME TO results")
+        cursor.execute("PRAGMA foreign_keys = ON")
+
+    # Indizes für schnelle Abfragen
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_search_status ON results(search_id, status, is_online)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_status_online ON results(status, is_online, id DESC)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_platform ON results(platform)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_last_seen ON results(search_id, is_online, last_seen_at)")
 
     # Tabelle für globale Einstellungen
     cursor.execute("""
@@ -112,17 +227,20 @@ def init_db():
         "email_to": "",
         "global_interval_minutes": "15",
         "github_repo": "loe17/KleinanzeigenRadar",
-        "ai_provider": "gemini",
+        "ai_provider": "heuristic",
         "ai_api_key": "",
         "ai_model": "gemini-1.5-flash",
         "ai_ollama_url": "http://localhost:11434",
-        "ai_negotiation_style": "friendly",
+        "ai_negotiation_style": "freundlich",
         "ai_custom_instructions": "",
         "facebook_session_cookie": ""
     }
 
     for k, v in defaults.items():
         cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+
+    # Migration: veralteter englischer Default-Wert 'friendly' -> 'freundlich'
+    cursor.execute("UPDATE settings SET value = 'freundlich' WHERE key = 'ai_negotiation_style' AND value = 'friendly'")
 
     conn.commit()
     conn.close()
@@ -243,8 +361,9 @@ def create_search(data: Dict[str, Any]) -> int:
         name, query, keywords, terms_json, case_sensitive, search_in_description,
         ocr_images, min_price, max_price, postal_code, radius,
         shipping_type, notify_telegram, notify_email, is_active,
-        interval_minutes, created_at, platform
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        interval_minutes, created_at, platform, max_pages,
+        silent_initial_scan, notify_price_drop
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         data.get("name"),
         query_val,
@@ -263,7 +382,10 @@ def create_search(data: Dict[str, Any]) -> int:
         1 if data.get("is_active", True) else 0,
         data.get("interval_minutes", 15),
         now,
-        data.get("platform", "both")
+        data.get("platform", "both"),
+        max(1, min(10, int(data.get("max_pages") or 2))),
+        1 if data.get("silent_initial_scan", True) else 0,
+        1 if data.get("notify_price_drop", True) else 0
     ))
     search_id = cursor.lastrowid
     conn.commit()
@@ -316,7 +438,10 @@ def update_search(search_id: int, data: Dict[str, Any]):
         notify_email = ?,
         is_active = ?,
         interval_minutes = ?,
-        platform = ?
+        platform = ?,
+        max_pages = ?,
+        silent_initial_scan = ?,
+        notify_price_drop = ?
     WHERE id = ?
     """, (
         data.get("name"),
@@ -336,6 +461,9 @@ def update_search(search_id: int, data: Dict[str, Any]):
         1 if data.get("is_active", True) else 0,
         data.get("interval_minutes", 15),
         data.get("platform", "both"),
+        max(1, min(10, int(data.get("max_pages") or 2))),
+        1 if data.get("silent_initial_scan", True) else 0,
+        1 if data.get("notify_price_drop", True) else 0,
         search_id
     ))
     conn.commit()
@@ -392,18 +520,23 @@ def format_relative_time(date_str: Optional[str]) -> str:
     else:
         return dt.strftime("%d.%m.%Y")
 
-def save_result(result_data: Dict[str, Any]) -> Optional[int]:
+def save_result_with_meta(result_data: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Speichert ein Inserat oder aktualisiert ein bestehendes (inkl. Preisverlauf & Online-Status).
+    Gibt Metadaten zurück: {id, is_new, price_dropped, old_price, new_price, price_diff, status}.
+    """
     conn = get_db()
     cursor = conn.cursor()
     now_iso = datetime.now().isoformat()
     now_fmt = datetime.now().strftime("%d.%m.%Y %H:%M")
 
-    # Prüfen, ob Inserat schon existiert
+    # Prüfen, ob Inserat für diesen Suchauftrag schon existiert
     cursor.execute("""
-        SELECT id, price, price_num, price_history, published_date, description, images_json 
-        FROM results 
-        WHERE kleinanzeigen_id = ?
-    """, (result_data["kleinanzeigen_id"],))
+        SELECT id, price, price_num, price_history, published_date, description,
+               images_json, status, is_online, is_reserved
+        FROM results
+        WHERE search_id = ? AND kleinanzeigen_id = ?
+    """, (result_data["search_id"], result_data["kleinanzeigen_id"]))
     existing = cursor.fetchone()
 
     if existing:
@@ -413,6 +546,17 @@ def save_result(result_data: Dict[str, Any]) -> Optional[int]:
         old_history_raw = existing["price_history"]
         new_price = result_data.get("price", "")
         new_price_num = result_data.get("price_num")
+        is_reserved = 1 if result_data.get("is_reserved") else 0
+
+        price_dropped = False
+        price_diff_str = ""
+
+        # Online-Status & last_seen_at immer auffrischen
+        cursor.execute("""
+            UPDATE results
+            SET is_online = 1, is_reserved = ?, last_seen_at = ?, offline_detected_at = ''
+            WHERE id = ?
+        """, (is_reserved, now_iso, res_id))
 
         # Prüfen, ob sich der Preis geändert hat
         if new_price_num is not None and old_price_num is not None and abs(new_price_num - old_price_num) > 0.01:
@@ -432,19 +576,41 @@ def save_result(result_data: Dict[str, Any]) -> Optional[int]:
                 "price_text": new_price
             })
             cursor.execute("""
-                UPDATE results 
-                SET price = ?, price_num = ?, price_history = ? 
+                UPDATE results
+                SET price = ?, price_num = ?, price_history = ?
                 WHERE id = ?
             """, (new_price, new_price_num, json.dumps(history, ensure_ascii=False), res_id))
-            conn.commit()
 
-        # Beschreibung oder Bilder nachpflegen falls vorhanden
-        if (not existing["description"] or len(existing["description"]) < 50) and result_data.get("description"):
-            cursor.execute("UPDATE results SET description = ? WHERE id = ?", (result_data["description"], res_id))
-            conn.commit()
+            if new_price_num < old_price_num:
+                price_dropped = True
+                diff = old_price_num - new_price_num
+                pct = int(round((diff / old_price_num) * 100)) if old_price_num > 0 else 0
+                price_diff_str = f"-{diff:.0f} € (-{pct}%)"
 
+        # Beschreibung oder Bilder nachpflegen falls besser/vollständiger
+        new_desc = result_data.get("description") or ""
+        if new_desc and (not existing["description"] or len(new_desc) > len(existing["description"])):
+            cursor.execute("UPDATE results SET description = ? WHERE id = ?", (new_desc, res_id))
+
+        new_imgs = result_data.get("images") or []
+        try:
+            old_imgs = json.loads(existing["images_json"] or "[]")
+        except Exception:
+            old_imgs = []
+        if len(new_imgs) > len(old_imgs):
+            cursor.execute("UPDATE results SET images_json = ? WHERE id = ?", (json.dumps(new_imgs), res_id))
+
+        conn.commit()
         conn.close()
-        return None
+        return {
+            "id": res_id,
+            "is_new": False,
+            "price_dropped": price_dropped,
+            "old_price": old_price,
+            "new_price": new_price,
+            "price_diff": price_diff_str,
+            "status": existing["status"]
+        }
 
     # Neues Inserat anlegen
     initial_history = []
@@ -463,8 +629,9 @@ def save_result(result_data: Dict[str, Any]) -> Optional[int]:
             images_json, description, ocr_text, match_reason,
             status, notified_telegram, notified_email, found_at,
             published_date, price_history, platform, notes,
-            deal_score_json, safety_score_json, negotiation_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            deal_score_json, safety_score_json, negotiation_json,
+            is_online, is_reserved, last_seen_at, offline_detected_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             result_data["search_id"],
             result_data["kleinanzeigen_id"],
@@ -490,15 +657,112 @@ def save_result(result_data: Dict[str, Any]) -> Optional[int]:
             result_data.get("notes", ""),
             json.dumps(result_data.get("deal_score") or {}, ensure_ascii=False),
             json.dumps(result_data.get("safety_score") or {}, ensure_ascii=False),
-            json.dumps(result_data.get("negotiation") or {}, ensure_ascii=False)
+            json.dumps(result_data.get("negotiation") or {}, ensure_ascii=False),
+            1,
+            1 if result_data.get("is_reserved") else 0,
+            now_iso,
+            ""
         ))
         res_id = cursor.lastrowid
         conn.commit()
-        return res_id
+        return {
+            "id": res_id,
+            "is_new": True,
+            "price_dropped": False,
+            "old_price": "",
+            "new_price": result_data.get("price", ""),
+            "price_diff": "",
+            "status": result_data.get("status", "new")
+        }
     except sqlite3.IntegrityError:
-        return None
+        return {
+            "id": None,
+            "is_new": False,
+            "price_dropped": False,
+            "old_price": "",
+            "new_price": "",
+            "price_diff": "",
+            "status": "new"
+        }
     finally:
         conn.close()
+
+
+def save_result(result_data: Dict[str, Any]) -> Optional[int]:
+    """Kompatibilitäts-Wrapper: gibt die ID bei neuem Inserat oder None bei Duplikat zurück."""
+    meta = save_result_with_meta(result_data)
+    return meta["id"] if meta["is_new"] else None
+
+
+def mark_result_notified(result_id: int, telegram: bool = False, email: bool = False):
+    """Markiert ein Inserat als per Telegram und/oder E-Mail benachrichtigt."""
+    if not telegram and not email:
+        return
+    conn = get_db()
+    if telegram and email:
+        conn.execute("UPDATE results SET notified_telegram = 1, notified_email = 1 WHERE id = ?", (result_id,))
+    elif telegram:
+        conn.execute("UPDATE results SET notified_telegram = 1 WHERE id = ?", (result_id,))
+    elif email:
+        conn.execute("UPDATE results SET notified_email = 1 WHERE id = ?", (result_id,))
+    conn.commit()
+    conn.close()
+
+
+def get_liveness_candidates(search_id: int, seen_ad_ids: List[str], limit: int = 40) -> List[Dict[str, Any]]:
+    """
+    Liefert online gespeicherte Inserate eines Suchauftrags, die im letzten Suchlauf
+    nicht mehr unter den Ergebnissen waren und daher auf Verfügbarkeit geprüft werden sollten.
+    Priorisiert ungesehene ('new') Inserate zuerst.
+    """
+    conn = get_db()
+    seen_set = set(str(x) for x in (seen_ad_ids or []))
+    rows = conn.execute("""
+        SELECT id, kleinanzeigen_id, url, platform, status, title, last_seen_at
+        FROM results
+        WHERE search_id = ?
+          AND is_online = 1
+          AND status != 'dismissed'
+        ORDER BY
+          CASE status WHEN 'new' THEN 0 WHEN 'starred' THEN 1 ELSE 2 END,
+          COALESCE(last_seen_at, found_at) ASC
+    """, (search_id,)).fetchall()
+    conn.close()
+
+    candidates = []
+    for row in rows:
+        d = dict(row)
+        if str(d["kleinanzeigen_id"]) not in seen_set:
+            candidates.append(d)
+            if len(candidates) >= limit:
+                break
+    return candidates
+
+
+def mark_result_offline(result_id: int):
+    """Markiert ein Inserat als nicht mehr online (gelöscht / deaktiviert)."""
+    conn = get_db()
+    now_iso = datetime.now().isoformat()
+    conn.execute("""
+        UPDATE results
+        SET is_online = 0, offline_detected_at = ?
+        WHERE id = ?
+    """, (now_iso, result_id))
+    conn.commit()
+    conn.close()
+
+
+def mark_result_online(result_id: int, is_reserved: bool = False):
+    """Bestätigt ein Inserat als weiterhin online (optional als reserviert)."""
+    conn = get_db()
+    now_iso = datetime.now().isoformat()
+    conn.execute("""
+        UPDATE results
+        SET is_online = 1, is_reserved = ?, last_seen_at = ?, offline_detected_at = ''
+        WHERE id = ?
+    """, (1 if is_reserved else 0, now_iso, result_id))
+    conn.commit()
+    conn.close()
 
 def update_result_details(result_id: int, description: str, images: List[str], ocr_text: Optional[str] = None):
     conn = get_db()
@@ -563,6 +827,8 @@ def get_result_by_id(result_id: int) -> Optional[Dict[str, Any]]:
         d["negotiation"] = {}
     d["notes"] = d.get("notes") or ""
     d["platform"] = d.get("platform") or "kleinanzeigen"
+    d["is_online"] = bool(d.get("is_online", 1))
+    d["is_reserved"] = bool(d.get("is_reserved", 0))
     return d
 
 def get_results(
@@ -574,7 +840,9 @@ def get_results(
     search_term: Optional[str] = None,
     sort_by: str = "newest",
     limit: int = 150,
-    platform_filter: Optional[str] = None
+    platform_filter: Optional[str] = None,
+    offset: int = 0,
+    include_offline: bool = False
 ) -> List[Dict[str, Any]]:
     conn = get_db()
     query = """
@@ -589,9 +857,25 @@ def get_results(
         query += " AND r.search_id = ?"
         params.append(search_id)
 
-    if status and status != "all":
+    if status == "dismissed":
+        query += " AND r.status = 'dismissed'"
+    elif status == "new":
+        query += " AND r.status = 'new'"
+        if not include_offline:
+            query += " AND r.is_online = 1"
+    elif status == "starred":
+        query += " AND r.status = 'starred'"
+    elif status and status != "all":
         query += " AND r.status = ?"
         params.append(status)
+        if not include_offline:
+            query += " AND r.is_online = 1"
+    else:
+        # Standardansicht ('all' oder None): Ignorierte/archivierte ausblenden;
+        # Offline-Anzeigen nur behalten, wenn gemerkt (starred) oder mit Notiz versehen.
+        query += " AND r.status != 'dismissed'"
+        if not include_offline:
+            query += " AND (r.is_online = 1 OR r.status = 'starred' OR (r.notes IS NOT NULL AND TRIM(r.notes) != ''))"
 
     if shipping_filter == "shipping_only":
         query += " AND r.shipping_possible = 1"
@@ -625,8 +909,8 @@ def get_results(
     else:  # newest (Standard)
         query += " ORDER BY r.id DESC"
 
-    query += " LIMIT ?"
-    params.append(limit)
+    query += " LIMIT ? OFFSET ?"
+    params.extend([limit, max(0, int(offset or 0))])
 
     rows = conn.execute(query, params).fetchall()
     conn.close()
@@ -686,6 +970,8 @@ def get_results(
 
         d["notes"] = d.get("notes") or ""
         d["platform"] = d.get("platform") or "kleinanzeigen"
+        d["is_online"] = bool(d.get("is_online", 1))
+        d["is_reserved"] = bool(d.get("is_reserved", 0))
 
         results.append(d)
     return results
@@ -795,14 +1081,20 @@ def get_stats() -> Dict[str, int]:
     conn = get_db()
     total_searches = conn.execute("SELECT COUNT(*) FROM searches").fetchone()[0]
     active_searches = conn.execute("SELECT COUNT(*) FROM searches WHERE is_active = 1").fetchone()[0]
-    total_results = conn.execute("SELECT COUNT(*) FROM results").fetchone()[0]
-    new_results = conn.execute("SELECT COUNT(*) FROM results WHERE status = 'new'").fetchone()[0]
+    total_results = conn.execute("""
+        SELECT COUNT(*) FROM results
+        WHERE status != 'dismissed'
+          AND (is_online = 1 OR status = 'starred' OR (notes IS NOT NULL AND TRIM(notes) != ''))
+    """).fetchone()[0]
+    new_results = conn.execute("SELECT COUNT(*) FROM results WHERE status = 'new' AND is_online = 1").fetchone()[0]
     starred_results = conn.execute("SELECT COUNT(*) FROM results WHERE status = 'starred'").fetchone()[0]
+    offline_results = conn.execute("SELECT COUNT(*) FROM results WHERE is_online = 0").fetchone()[0]
     conn.close()
     return {
         "total_searches": total_searches,
         "active_searches": active_searches,
         "total_results": total_results,
         "new_results": new_results,
-        "starred_results": starred_results
+        "starred_results": starred_results,
+        "offline_results": offline_results
     }

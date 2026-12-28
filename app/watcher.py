@@ -1,18 +1,24 @@
 import time
+import random
 import threading
 import logging
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Set
+import requests
 
 from app.database import (
     get_all_searches,
     get_search,
     update_search_last_run,
-    save_result,
+    save_result_with_meta,
+    mark_result_notified,
+    get_liveness_candidates,
+    mark_result_offline,
+    mark_result_online,
     get_settings,
     get_stats
 )
-from app.scraper import scrape_search
+from app.scraper import scrape_search, check_ad_online_status, DEFAULT_HEADERS
 from app.notifier import send_telegram_notification, send_email_notification
 
 logger = logging.getLogger(__name__)
@@ -21,6 +27,8 @@ class SearchWatcher:
     def __init__(self):
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self._run_guard = threading.Lock()
+        self._running_search_ids: Set[int] = set()
         self.is_running = False
         self.current_running_search_id: Optional[int] = None
         self.scan_progress: Dict[int, Dict[str, Any]] = {}
@@ -121,87 +129,184 @@ class SearchWatcher:
             if is_due:
                 self.execute_search_now(s["id"])
 
+    def is_search_running(self, search_id: int) -> bool:
+        with self._run_guard:
+            return search_id in self._running_search_ids
+
     def execute_search_now(self, search_id: int):
-        """Führt einen bestimmten Suchauftrag sofort aus und benachrichtigt bei neuen Treffern."""
-        search = get_search(search_id)
-        if not search:
-            return
+        """Führt einen bestimmten Suchauftrag sofort aus, prüft Offline-Inserate und benachrichtigt bei Treffern/Preissenkungen."""
+        with self._run_guard:
+            if search_id in self._running_search_ids:
+                logger.info(f"Suchauftrag {search_id} läuft bereits – überspringe Doppelausführung.")
+                return
+            self._running_search_ids.add(search_id)
 
-        self.current_running_search_id = search_id
-        logger.info(f"Führe Suche aus: '{search['name']}' (ID: {search_id})")
+        try:
+            search = get_search(search_id)
+            if not search:
+                return
 
-        settings = get_settings()
-        bot_token = settings.get("telegram_bot_token", "")
-        chat_id = settings.get("telegram_chat_id", "")
-        new_count = 0
-        found_total = 0
+            self.current_running_search_id = search_id
+            is_initial_scan = not bool(search.get("last_run"))
+            silent_initial = bool(search.get("silent_initial_scan", 1))
+            notify_price_drop = bool(search.get("notify_price_drop", 1))
+            suppress_notifications = is_initial_scan and silent_initial
 
-        self.set_scan_progress(
-            search_id=search_id,
-            is_scanning=True,
-            progress=5,
-            step_text="Initialisiere Suchlauf...",
-            found_count=0,
-            total_ads=0
-        )
+            logger.info(
+                f"Führe Suche aus: '{search['name']}' (ID: {search_id})"
+                + (" [Erstlauf still]" if suppress_notifications else "")
+            )
 
-        def handle_progress(pct: int, msg: str, found: int, total: int):
+            settings = get_settings()
+            bot_token = settings.get("telegram_bot_token", "")
+            chat_id = settings.get("telegram_chat_id", "")
+            new_count = 0
+            price_drop_count = 0
+            found_total = 0
+            seen_ad_ids: Set[str] = set()
+
             self.set_scan_progress(
                 search_id=search_id,
                 is_scanning=True,
-                progress=pct,
-                step_text=msg,
-                found_count=found,
-                total_ads=total
-            )
-
-        def handle_ad_found(item: Dict[str, Any]):
-            nonlocal new_count, found_total
-            found_total += 1
-            # Sofort in Datenbank speichern
-            res_id = save_result(item)
-            if res_id:
-                # Es handelt sich um ein NEUES Inserat!
-                new_count += 1
-                logger.info(f"Neuer Treffer #{res_id}: {item['title']} ({item.get('price')})")
-
-                # Telegram Benachrichtigung
-                if search.get("notify_telegram") and bot_token and chat_id:
-                    send_telegram_notification(bot_token, chat_id, item)
-
-                # E-Mail Benachrichtigung
-                if search.get("notify_email") and settings.get("email_smtp_host"):
-                    send_email_notification(settings, item)
-
-        try:
-            results = scrape_search(
-                search=search,
-                on_ad_found=handle_ad_found,
-                on_progress=handle_progress
-            )
-            update_search_last_run(search_id)
-            self.set_scan_progress(
-                search_id=search_id,
-                is_scanning=False,
-                progress=100,
-                step_text=f"Suchlauf abgeschlossen: {len(results)} Treffer gefunden.",
-                found_count=len(results),
-                total_ads=len(results)
-            )
-            logger.info(f"Suche '{search['name']}' beendet. {len(results)} Treffer, davon {new_count} neu.")
-
-        except Exception as e:
-            logger.error(f"Fehler bei Ausführung von Suchauftrag {search_id}: {e}")
-            self.set_scan_progress(
-                search_id=search_id,
-                is_scanning=False,
-                progress=100,
-                step_text=f"Fehler beim Suchlauf: {e}",
-                found_count=found_total,
+                progress=5,
+                step_text="Initialisiere Suchlauf...",
+                found_count=0,
                 total_ads=0
             )
+
+            def handle_progress(pct: int, msg: str, found: int, total: int):
+                # Skaliere Scraper-Fortschritt auf 5..85%, damit 85..100% für Offline-Prüfung bleiben
+                scaled = min(85, max(5, int(pct * 0.85)))
+                self.set_scan_progress(
+                    search_id=search_id,
+                    is_scanning=True,
+                    progress=scaled,
+                    step_text=msg,
+                    found_count=found,
+                    total_ads=total
+                )
+
+            def handle_ad_found(item: Dict[str, Any]):
+                nonlocal new_count, price_drop_count, found_total
+                found_total += 1
+                seen_ad_ids.add(str(item["kleinanzeigen_id"]))
+
+                meta = save_result_with_meta(item)
+                res_id = meta.get("id")
+
+                if meta.get("is_new") and res_id:
+                    new_count += 1
+                    logger.info(f"Neuer Treffer #{res_id}: {item['title']} ({item.get('price')})")
+                    if not suppress_notifications:
+                        tg_ok = False
+                        mail_ok = False
+                        if search.get("notify_telegram") and bot_token and chat_id:
+                            tg_ok = send_telegram_notification(bot_token, chat_id, item)
+                        if search.get("notify_email") and settings.get("email_smtp_host"):
+                            mail_ok = send_email_notification(settings, item)
+                        mark_result_notified(res_id, telegram=tg_ok, email=mail_ok)
+
+                elif meta.get("price_dropped") and notify_price_drop and meta.get("status") != "dismissed":
+                    price_drop_count += 1
+                    logger.info(
+                        f"Preissenkung bei #{res_id}: {item['title']} "
+                        f"({meta['old_price']} -> {meta['new_price']}, {meta['price_diff']})"
+                    )
+                    drop_item = {
+                        **item,
+                        "is_price_drop": True,
+                        "old_price": meta["old_price"],
+                        "price_diff": meta["price_diff"]
+                    }
+                    if search.get("notify_telegram") and bot_token and chat_id:
+                        send_telegram_notification(bot_token, chat_id, drop_item)
+                    if search.get("notify_email") and settings.get("email_smtp_host"):
+                        send_email_notification(settings, drop_item)
+
+            try:
+                results = scrape_search(
+                    search=search,
+                    on_ad_found=handle_ad_found,
+                    on_progress=handle_progress
+                )
+                update_search_last_run(search_id)
+
+                # Verfügbarkeitsprüfung (Liveness-Check) für nicht mehr gelistete Inserate
+                offline_count = 0
+                candidates = get_liveness_candidates(search_id, list(seen_ad_ids), limit=25)
+                if candidates:
+                    self.set_scan_progress(
+                        search_id=search_id,
+                        is_scanning=True,
+                        progress=88,
+                        step_text=f"Prüfe Verfügbarkeit von {len(candidates)} älteren Inseraten...",
+                        found_count=len(results),
+                        total_ads=len(results)
+                    )
+                    liveness_session = requests.Session()
+                    liveness_session.headers.update(DEFAULT_HEADERS)
+                    for c_idx, cand in enumerate(candidates, 1):
+                        if self._stop_event.is_set():
+                            break
+                        status = check_ad_online_status(
+                            cand["url"],
+                            platform=cand.get("platform", "kleinanzeigen"),
+                            session=liveness_session
+                        )
+                        if status["is_online"] is False:
+                            mark_result_offline(cand["id"])
+                            offline_count += 1
+                            logger.info(f"Inserat #{cand['id']} als offline erkannt ({status['reason']}): {cand.get('title', '')}")
+                        elif status["is_online"] is True:
+                            mark_result_online(cand["id"], is_reserved=status.get("is_reserved", False))
+
+                        pct_liveness = 88 + int((c_idx / max(1, len(candidates))) * 10)
+                        self.set_scan_progress(
+                            search_id=search_id,
+                            is_scanning=True,
+                            progress=pct_liveness,
+                            step_text=f"Verfügbarkeitsprüfung {c_idx}/{len(candidates)} ({offline_count} offline)...",
+                            found_count=len(results),
+                            total_ads=len(results)
+                        )
+                        time.sleep(random.uniform(0.15, 0.35))
+
+                summary_parts = [f"{len(results)} Treffer"]
+                if new_count:
+                    summary_parts.append(f"{new_count} neu")
+                if price_drop_count:
+                    summary_parts.append(f"{price_drop_count} reduziert")
+                if offline_count:
+                    summary_parts.append(f"{offline_count} offline bereinigt")
+
+                self.set_scan_progress(
+                    search_id=search_id,
+                    is_scanning=False,
+                    progress=100,
+                    step_text=f"Suchlauf abgeschlossen: {', '.join(summary_parts)}.",
+                    found_count=len(results),
+                    total_ads=len(results)
+                )
+                logger.info(
+                    f"Suche '{search['name']}' beendet. {len(results)} Treffer, "
+                    f"{new_count} neu, {price_drop_count} reduziert, {offline_count} offline."
+                )
+
+            except Exception as e:
+                logger.error(f"Fehler bei Ausführung von Suchauftrag {search_id}: {e}")
+                self.set_scan_progress(
+                    search_id=search_id,
+                    is_scanning=False,
+                    progress=100,
+                    step_text=f"Fehler beim Suchlauf: {e}",
+                    found_count=found_total,
+                    total_ads=0
+                )
         finally:
-            self.current_running_search_id = None
+            with self._run_guard:
+                self._running_search_ids.discard(search_id)
+            if self.current_running_search_id == search_id:
+                self.current_running_search_id = None
 
 watcher_service = SearchWatcher()
 

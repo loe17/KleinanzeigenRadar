@@ -557,10 +557,10 @@ class TestKleinanzeigenRadar(unittest.TestCase):
 
     def test_updater_module(self):
         from app.config import VERSION
-        self.assertEqual(VERSION, "0.3.0")
+        self.assertEqual(VERSION, "0.5.0")
         update_info = check_for_github_update()
         self.assertIn("current_version", update_info)
-        self.assertEqual(update_info["current_version"], "0.3.0")
+        self.assertEqual(update_info["current_version"], "0.5.0")
 
     def test_multi_pipe_or_syntax(self):
         search = {
@@ -699,6 +699,232 @@ class TestKleinanzeigenRadar(unittest.TestCase):
         self.assertEqual(parse_fb_price("80 €"), 80.0)
         self.assertEqual(parse_fb_price("Kostenlos"), 0.0)
         self.assertEqual(parse_fb_price("€ 1.250"), 1250.0)
+
+    def test_offline_detection_and_filtering(self):
+        from app.database import (
+            mark_result_offline,
+            mark_result_online,
+            get_liveness_candidates,
+            update_result_notes,
+            get_result_by_id
+        )
+        s_id = create_search({
+            "name": "Offline Check Test",
+            "query": "Thinkpad",
+            "keywords": "T480"
+        })
+        pfx = f"off_{int(time.time()*1000)}"
+        r_new = save_result({
+            "search_id": s_id,
+            "kleinanzeigen_id": f"{pfx}_1",
+            "title": "Ungesehenes Inserat",
+            "price": "150 €",
+            "price_num": 150.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{pfx}_1"
+        })
+        r_star = save_result({
+            "search_id": s_id,
+            "kleinanzeigen_id": f"{pfx}_2",
+            "title": "Gemerktes Inserat",
+            "price": "200 €",
+            "price_num": 200.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{pfx}_2"
+        })
+        r_note = save_result({
+            "search_id": s_id,
+            "kleinanzeigen_id": f"{pfx}_3",
+            "title": "Inserat mit Notiz",
+            "price": "220 €",
+            "price_num": 220.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{pfx}_3"
+        })
+        update_result_status(r_star, "starred")
+        update_result_notes(r_note, "Verkäufer angeschrieben")
+
+        # Kandidaten-Ermittlung: wenn nur pfx_2 gesehen wurde, sind pfx_1 und pfx_3 Kandidaten
+        cands = get_liveness_candidates(s_id, [f"{pfx}_2"])
+        cand_ids = [c["kleinanzeigen_id"] for c in cands]
+        self.assertIn(f"{pfx}_1", cand_ids)
+        self.assertIn(f"{pfx}_3", cand_ids)
+        self.assertNotIn(f"{pfx}_2", cand_ids)
+
+        # Alle drei als offline markieren
+        mark_result_offline(r_new)
+        mark_result_offline(r_star)
+        mark_result_offline(r_note)
+
+        # Ungesehenes ('new') Offline-Inserat darf weder in 'new' noch in 'all' auftauchen!
+        new_list = get_results(search_id=s_id, status="new")
+        self.assertEqual(len(new_list), 0)
+
+        all_list = get_results(search_id=s_id, status="all")
+        all_ids = [r["id"] for r in all_list]
+        self.assertNotIn(r_new, all_ids)
+        self.assertIn(r_star, all_ids)
+        self.assertIn(r_note, all_ids)
+
+        # include_offline=True zeigt auch das ungesehene Offline-Inserat
+        all_with_off = get_results(search_id=s_id, status="all", include_offline=True)
+        self.assertEqual(len(all_with_off), 3)
+
+        # Wieder online + reserviert markieren
+        mark_result_online(r_new, is_reserved=True)
+        refreshed = get_result_by_id(r_new)
+        self.assertTrue(refreshed["is_online"])
+        self.assertTrue(refreshed["is_reserved"])
+        self.assertEqual(len(get_results(search_id=s_id, status="new")), 1)
+
+        delete_search(s_id)
+
+    def test_ad_page_status_analyzer(self):
+        from unittest.mock import MagicMock
+        from app.scraper import _analyze_ad_page_status
+
+        def mk_resp(status_code=200, url="https://www.kleinanzeigen.de/s-anzeige/test/123", text=""):
+            r = MagicMock()
+            r.status_code = status_code
+            r.url = url
+            r.text = text
+            return r
+
+        # 404 -> offline
+        st404 = _analyze_ad_page_status(mk_resp(status_code=404))
+        self.assertIs(st404["is_online"], False)
+
+        # 500 -> indeterminate (None), not falsely offline
+        st500 = _analyze_ad_page_status(mk_resp(status_code=500))
+        self.assertIsNone(st500["is_online"])
+
+        # Redirect auf Übersicht -> offline
+        st_redir = _analyze_ad_page_status(mk_resp(200, url="https://www.kleinanzeigen.de/s-notebooks/c278"))
+        self.assertIs(st_redir["is_online"], False)
+
+        # Gelöscht-Hinweis im HTML -> offline
+        st_del = _analyze_ad_page_status(mk_resp(200, text="<html><body>Die gewünschte Anzeige ist nicht mehr verfügbar.</body></html>"))
+        self.assertIs(st_del["is_online"], False)
+
+        # Reserviert -> online + is_reserved=True
+        st_res = _analyze_ad_page_status(mk_resp(200, text='<html><body><h1 id="viewad-title">Reserviert • Thinkpad T480</h1><p id="viewad-description-text">Guter Zustand</p></body></html>'))
+        self.assertIs(st_res["is_online"], True)
+        self.assertTrue(st_res["is_reserved"])
+
+        # Normal online
+        st_ok = _analyze_ad_page_status(mk_resp(200, text='<html><body><h1 id="viewad-title">Thinkpad T480</h1><p id="viewad-description-text">Top Zustand</p></body></html>'))
+        self.assertIs(st_ok["is_online"], True)
+        self.assertFalse(st_ok["is_reserved"])
+
+    def test_same_ad_across_multiple_searches_and_dismissed_filter(self):
+        s1 = create_search({"name": "Suche A", "query": "Laptop"})
+        s2 = create_search({"name": "Suche B", "query": "Thinkpad"})
+        shared_ad_id = f"shared_{int(time.time()*1000)}"
+
+        r1 = save_result({
+            "search_id": s1,
+            "kleinanzeigen_id": shared_ad_id,
+            "title": "Lenovo Thinkpad Laptop",
+            "price": "300 €",
+            "price_num": 300.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{shared_ad_id}"
+        })
+        r2 = save_result({
+            "search_id": s2,
+            "kleinanzeigen_id": shared_ad_id,
+            "title": "Lenovo Thinkpad Laptop",
+            "price": "300 €",
+            "price_num": 300.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{shared_ad_id}"
+        })
+        self.assertIsNotNone(r1)
+        self.assertIsNotNone(r2)
+        self.assertNotEqual(r1, r2)
+
+        # Dismissed Inserat darf unter status="all" nicht mehr erscheinen
+        update_result_status(r1, "dismissed")
+        self.assertEqual(len(get_results(search_id=s1, status="all")), 0)
+        self.assertEqual(len(get_results(search_id=s1, status="dismissed")), 1)
+
+        delete_search(s1)
+        delete_search(s2)
+
+    def test_pagination_and_price_drop_meta(self):
+        from app.database import save_result_with_meta
+        s_id = create_search({"name": "Pagination Test", "query": "Test"})
+        pfx = f"pag_{int(time.time()*1000)}"
+        for i in range(5):
+            save_result({
+                "search_id": s_id,
+                "kleinanzeigen_id": f"{pfx}_{i}",
+                "title": f"Artikel {i}",
+                "price": f"{100 + i * 10} €",
+                "price_num": float(100 + i * 10),
+                "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{pfx}_{i}"
+            })
+        page1 = get_results(search_id=s_id, limit=2, offset=0)
+        page2 = get_results(search_id=s_id, limit=2, offset=2)
+        self.assertEqual(len(page1), 2)
+        self.assertEqual(len(page2), 2)
+        self.assertNotEqual(page1[0]["id"], page2[0]["id"])
+
+        # Preissenkung via save_result_with_meta
+        meta = save_result_with_meta({
+            "search_id": s_id,
+            "kleinanzeigen_id": f"{pfx}_0",
+            "title": "Artikel 0",
+            "price": "80 €",
+            "price_num": 80.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{pfx}_0"
+        })
+        self.assertFalse(meta["is_new"])
+        self.assertTrue(meta["price_dropped"])
+        self.assertEqual(meta["old_price"], "100 €")
+        self.assertIn("-20%", meta["price_diff"])
+
+        delete_search(s_id)
+
+    def test_facebook_json_extraction_and_settings_masking(self):
+        from unittest.mock import patch, MagicMock
+        from app.facebook_scraper import scrape_facebook_marketplace
+        from app.main import api_get_settings, api_save_settings
+        from app.ai_engine import normalize_negotiation_style
+
+        # 1. Facebook JSON extraction (regression test for seen_ids bug)
+        fake_html = '''
+        <html><body>
+        <a href="/marketplace/item/123456789/">Link</a>
+        <script type="application/json">
+        {"data": {"marketplace_listing_title": "ThinkPad T480", "id": "123456789", "listing_price": {"formatted_amount": "250 €"}}}
+        </script>
+        </body></html>
+        '''
+        mock_resp = MagicMock(status_code=200, text=fake_html)
+        with patch("requests.Session.get", return_value=mock_resp):
+            items = scrape_facebook_marketplace("ThinkPad")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["adid"], "fb_123456789")
+        self.assertEqual(items[0]["numeric_price"], 250.0)
+
+        # 2. Settings secret masking
+        old_settings = get_settings()
+        try:
+            api_save_settings({"email_smtp_password": "super-secret-password", "ai_api_key": "sk-test-key"})
+            public_settings = api_get_settings()
+            self.assertEqual(public_settings["email_smtp_password"], "")
+            self.assertTrue(public_settings["email_smtp_password_masked"])
+            self.assertEqual(public_settings["ai_api_key"], "")
+            self.assertTrue(public_settings["ai_api_key_masked"])
+
+            # Empty submission preserves stored secrets
+            api_save_settings({"email_smtp_password": "", "ai_api_key": ""})
+            stored = get_settings()
+            self.assertEqual(stored["email_smtp_password"], "super-secret-password")
+            self.assertEqual(stored["ai_api_key"], "sk-test-key")
+        finally:
+            save_settings(old_settings)
+
+        # 3. AI style alias normalization
+        self.assertEqual(normalize_negotiation_style("friendly"), "freundlich")
+        self.assertEqual(normalize_negotiation_style("sachlich"), "sachlich")
+        self.assertEqual(normalize_negotiation_style("unknown"), "freundlich")
 
 if __name__ == "__main__":
     unittest.main()

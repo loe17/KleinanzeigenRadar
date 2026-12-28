@@ -13,6 +13,18 @@ STYLE_PROMPTS = {
     "schnaeppchenjaeger": "Fokussiert auf schnellen Abschluss ('kann sofort bar abholen' oder 'zahle sofort per PayPal mit Käuferschutz'), zielt auf maximalen Preisnachlass ab."
 }
 
+STYLE_ALIASES = {
+    "friendly": "freundlich",
+    "factual": "sachlich",
+    "persistent": "hartnaeckig",
+    "bargain": "schnaeppchenjaeger"
+}
+
+def normalize_negotiation_style(style: Optional[str]) -> str:
+    raw = (style or "freundlich").strip().lower()
+    raw = STYLE_ALIASES.get(raw, raw)
+    return raw if raw in STYLE_PROMPTS else "freundlich"
+
 def call_llm_api(
     provider: str,
     api_key: str,
@@ -306,7 +318,8 @@ def generate_negotiation_reply(
     Prüft Abbruchkriterien und unterstützt KI-Modelle sowie intelligente Heuristik.
     """
     chat_history = chat_history or []
-    style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["freundlich"])
+    style = normalize_negotiation_style(style)
+    style_desc = STYLE_PROMPTS[style]
     seller_msg_clean = (latest_seller_message or "").strip()
 
     # 1. Abbruchkriterien prüfen

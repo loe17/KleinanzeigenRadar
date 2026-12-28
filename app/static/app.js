@@ -5,6 +5,9 @@ let activeStatus = "all";
 let allSearches = [];
 let allResults = [];
 let selectedResult = null;
+const RESULTS_PAGE_SIZE = 100;
+let currentResultsOffset = 0;
+let hasMoreResults = false;
 
 // DOM Geladen
 document.addEventListener("DOMContentLoaded", () => {
@@ -13,9 +16,11 @@ document.addEventListener("DOMContentLoaded", () => {
   initApp();
   setupEventListeners();
 
-  // Regelmäßige Aktualisierung der Statistiken und Treffer alle 30 Sekunden (ausgenommen Screenshot-Modus)
+  // Regelmäßige Aktualisierung alle 30 Sekunden (pausiert im Hintergrund-Tab oder bei offenem Modal)
   if (!window.location.search.includes("screenshot=1")) {
     setInterval(() => {
+      if (document.hidden) return;
+      if (document.querySelector(".modal-overlay.open")) return;
       loadSearches(false);
       loadResults(false);
     }, 30000);
@@ -265,6 +270,10 @@ function setupEventListeners() {
   });
   document.getElementById("btn-mark-all-read").addEventListener("click", markAllAsRead);
   document.getElementById("btn-open-settings").addEventListener("click", openSettingsModal);
+  const btnLoadMore = document.getElementById("btn-load-more");
+  if (btnLoadMore) {
+    btnLoadMore.addEventListener("click", () => loadResults(false, true));
+  }
 
   // Modals schließen per Klick auf Overlay oder Close-Button
   document.querySelectorAll(".modal-overlay").forEach(overlay => {
@@ -421,9 +430,12 @@ async function loadSearches(showSpinner = true) {
   }
 }
 
-async function loadResults(showSpinner = true) {
+async function loadResults(showSpinner = true, append = false) {
   const container = document.getElementById("results-container");
-  if (showSpinner && allResults.length === 0) {
+  if (!append) {
+    currentResultsOffset = 0;
+  }
+  if (showSpinner && !append && allResults.length === 0) {
     container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">${getSvgIcon('spinner', 32)}</div><p>${t('loading_results')}</p></div>`;
   }
 
@@ -442,19 +454,39 @@ async function loadResults(showSpinner = true) {
   if (activeSearchId) params.append("search_id", activeSearchId);
   if (activeStatus && activeStatus !== "all") params.append("status", activeStatus);
   if (shipping && shipping !== "all") params.append("shipping_filter", shipping);
-  if (minPrice) params.append("min_price", minPrice);
-  if (maxPrice) params.append("max_price", maxPrice);
+  if (minPrice !== "") params.append("min_price", minPrice);
+  if (maxPrice !== "") params.append("max_price", maxPrice);
   if (searchTerm) params.append("search_term", searchTerm);
   if (sortBy) params.append("sort_by", sortBy);
+  params.append("limit", String(RESULTS_PAGE_SIZE));
+  params.append("offset", String(currentResultsOffset));
 
   try {
     const res = await fetch(`/api/results?${params.toString()}`);
-    allResults = await res.json();
+    const batch = await res.json();
+    if (append) {
+      const existingIds = new Set(allResults.map(x => x.id));
+      batch.forEach(item => {
+        if (!existingIds.has(item.id)) allResults.push(item);
+      });
+    } else {
+      allResults = batch;
+    }
+    hasMoreResults = batch.length === RESULTS_PAGE_SIZE;
+    currentResultsOffset = allResults.length;
+
+    const pagWrap = document.getElementById("results-pagination");
+    if (pagWrap) {
+      pagWrap.style.display = hasMoreResults ? "block" : "none";
+    }
+
     renderResultsGrid();
     loadStats();
   } catch (err) {
     console.error("Fehler beim Laden der Ergebnisse:", err);
-    container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">${getSvgIcon('alert', 32)}</div><p>${t('error_results')}</p></div>`;
+    if (!append) {
+      container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">${getSvgIcon('alert', 32)}</div><p>${t('error_results')}</p></div>`;
+    }
   }
 }
 
@@ -552,9 +584,11 @@ function renderResultsGrid() {
     const platformBadge = isFb 
       ? `<span class="badge-platform facebook">${getSvgIcon('facebook', 11)} FB Marketplace</span>`
       : `<span class="badge-platform kleinanzeigen">${getSvgIcon('sparkles', 11)} Kleinanzeigen</span>`;
+    const isOffline = r.is_online === false;
+    const isReserved = Boolean(r.is_reserved);
 
     html += `
-      <div class="result-card ${isNew ? 'is-new' : ''}" onclick="openDetailModal(${r.id})">
+      <div class="result-card ${isNew ? 'is-new' : ''} ${isOffline ? 'is-offline' : ''}" style="${isOffline ? 'opacity: 0.72;' : ''}" onclick="openDetailModal(${r.id})">
         <div class="result-image-box">
           <img class="result-image" src="${escapeHtml(thumb)}" alt="${escapeHtml(r.title)}" loading="lazy" onerror="this.src='/static/logo.svg'">
           <div class="result-price-badge">${priceHtml}</div>
@@ -564,6 +598,8 @@ function renderResultsGrid() {
         <div class="result-card-body">
           <div class="result-tags">
             ${platformBadge}
+            ${isOffline ? `<span class="tag" style="background: rgba(239, 68, 68, 0.15); color: #dc2626; border-color: rgba(239, 68, 68, 0.35); font-weight: 600;">${escapeHtml(t('badge_offline'))}</span>` : ''}
+            ${!isOffline && isReserved ? `<span class="tag" style="background: rgba(245, 158, 11, 0.16); color: #b45309; border-color: rgba(245, 158, 11, 0.35); font-weight: 600;">${escapeHtml(t('badge_reserved'))}</span>` : ''}
             <span class="tag tag-highlight">${escapeHtml(r.search_name || 'Suche')}</span>
             ${r.notes ? `<span class="tag" style="background: rgba(124, 58, 237, 0.12); color: #7c3aed; border-color: rgba(124, 58, 237, 0.3);" title="${escapeHtml(r.notes)}">${getSvgIcon('fileText', 12)} Notiz</span>` : ''}
             ${r.online_duration ? `<span class="tag" title="${t('lbl_online_since')}">${getSvgIcon('clock', 12)} ${escapeHtml(r.online_duration)}</span>` : ''}
@@ -571,7 +607,7 @@ function renderResultsGrid() {
             ${r.ocr_text ? `<span class="tag" title="Text in Fotos gefunden">${getSvgIcon('camera', 12)} ${t('card_image_text')}</span>` : ''}
           </div>
 
-          <div class="result-title" style="cursor: pointer;" onclick="openDetailModal(${r.id})">
+          <div class="result-title" style="cursor: pointer;">
             ${escapeHtml(r.title)}
           </div>
 
@@ -580,7 +616,7 @@ function renderResultsGrid() {
           </div>
 
           ${r.description ? `
-            <div class="result-desc-snippet" style="font-size: 12px; color: var(--text-secondary); margin: 6px 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; cursor: pointer;" onclick="openDetailModal(${r.id})">
+            <div class="result-desc-snippet" style="font-size: 12px; color: var(--text-secondary); margin: 6px 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; cursor: pointer;">
               ${escapeHtml(r.description)}
             </div>
           ` : ''}
@@ -679,6 +715,9 @@ function openDetailModal(resultId) {
     if (noteStat) noteStat.innerText = "";
   }
 
+  // Verfügbarkeits-Banner (Offline / Reserviert)
+  updateDetailAvailabilityBanner(r.is_online, r.is_reserved);
+
   // KI-Deal-Score & Betrugs-Radar rendern
   renderDealScoreCard(r.deal_score);
   renderSafetyScoreCard(r.safety_score);
@@ -722,9 +761,10 @@ function openDetailModal(resultId) {
       histBox.style.display = "block";
       histList.innerHTML = history.map(item => {
         const d = item.date ? item.date.replace("T", " ") : "";
+        const priceDisplay = item.price_text || (item.price !== undefined && item.price !== null ? `${item.price} €` : "");
         return `<div style="display: flex; justify-content: space-between; padding: 2px 0; border-bottom: 1px dashed var(--border-color);">
           <span>${escapeHtml(d)}</span>
-          <b>${escapeHtml(item.price)}</b>
+          <b>${escapeHtml(priceDisplay)}</b>
         </div>`;
       }).join("");
     } else {
@@ -763,6 +803,16 @@ function openDetailModal(resultId) {
     .then(res => res.json())
     .then(updated => {
       if (updated && selectedResult && selectedResult.id === r.id) {
+        if (updated.is_online !== undefined) {
+          const wasOnline = r.is_online !== false;
+          r.is_online = updated.is_online;
+          r.is_reserved = Boolean(updated.is_reserved);
+          updateDetailAvailabilityBanner(r.is_online, r.is_reserved);
+          if (wasOnline && r.is_online === false) {
+            loadResults(false);
+            loadStats();
+          }
+        }
         if (updated.description) {
           document.getElementById("detail-description").innerText = updated.description;
           r.description = updated.description;
@@ -797,6 +847,26 @@ function openDetailModal(resultId) {
     .catch(() => {});
 
   openModal("modal-detail");
+}
+
+function updateDetailAvailabilityBanner(isOnline, isReserved) {
+  const banner = document.getElementById("detail-availability-banner");
+  if (!banner) return;
+  if (isOnline === false) {
+    banner.style.display = "block";
+    banner.style.background = "rgba(239, 68, 68, 0.12)";
+    banner.style.color = "#dc2626";
+    banner.style.border = "1px solid rgba(239, 68, 68, 0.35)";
+    banner.innerText = t("detail_offline_banner");
+  } else if (isReserved) {
+    banner.style.display = "block";
+    banner.style.background = "rgba(245, 158, 11, 0.14)";
+    banner.style.color = "#b45309";
+    banner.style.border = "1px solid rgba(245, 158, 11, 0.35)";
+    banner.innerText = t("detail_reserved_banner");
+  } else {
+    banner.style.display = "none";
+  }
 }
 
 // --- Status Aktionen ---
@@ -988,8 +1058,8 @@ function openSearchModal(searchData = null) {
     document.getElementById("s-case-sensitive").checked = Boolean(searchData.case_sensitive);
     document.getElementById("s-search-in-desc").checked = Boolean(searchData.search_in_description);
     document.getElementById("s-ocr-images").checked = Boolean(searchData.ocr_images);
-    document.getElementById("s-min-price").value = searchData.min_price || "";
-    document.getElementById("s-max-price").value = searchData.max_price || "";
+    document.getElementById("s-min-price").value = (searchData.min_price !== null && searchData.min_price !== undefined) ? searchData.min_price : "";
+    document.getElementById("s-max-price").value = (searchData.max_price !== null && searchData.max_price !== undefined) ? searchData.max_price : "";
     document.getElementById("s-plz").value = searchData.postal_code || "";
     document.getElementById("s-radius").value = searchData.radius || "0";
     document.getElementById("s-shipping").value = searchData.shipping_type || "all";
@@ -999,6 +1069,12 @@ function openSearchModal(searchData = null) {
     document.getElementById("s-is-active").checked = Boolean(searchData.is_active);
     const platEl = document.getElementById("s-platform");
     if (platEl) platEl.value = searchData.platform || "both";
+    const maxPagesEl = document.getElementById("s-max-pages");
+    if (maxPagesEl) maxPagesEl.value = String(searchData.max_pages || 2);
+    const silentInitEl = document.getElementById("s-silent-initial");
+    if (silentInitEl) silentInitEl.checked = searchData.silent_initial_scan !== undefined ? Boolean(searchData.silent_initial_scan) : true;
+    const priceDropEl = document.getElementById("s-notify-price-drop");
+    if (priceDropEl) priceDropEl.checked = searchData.notify_price_drop !== undefined ? Boolean(searchData.notify_price_drop) : true;
   } else {
     document.getElementById("search-modal-title").innerText = t("modal_search_new_title");
     document.getElementById("search-id-input").value = "";
@@ -1013,6 +1089,12 @@ function openSearchModal(searchData = null) {
     document.getElementById("s-is-active").checked = true;
     const platEl = document.getElementById("s-platform");
     if (platEl) platEl.value = "both";
+    const maxPagesEl = document.getElementById("s-max-pages");
+    if (maxPagesEl) maxPagesEl.value = "2";
+    const silentInitEl = document.getElementById("s-silent-initial");
+    if (silentInitEl) silentInitEl.checked = true;
+    const priceDropEl = document.getElementById("s-notify-price-drop");
+    if (priceDropEl) priceDropEl.checked = true;
   }
 
   updateRadiusState();
@@ -1070,6 +1152,7 @@ function pollForResults(searchId) {
 
   let attempts = 0;
   const maxAttempts = 120;
+  let lastFoundCount = -1;
 
   currentProgressInterval = setInterval(async () => {
     attempts++;
@@ -1083,7 +1166,10 @@ function pollForResults(searchId) {
       const data = await res.json();
       updateProgressBar(data);
 
-      if (activeSearchId === searchId || !activeSearchId) {
+      // Nur neu laden, wenn tatsächlich neue Treffer gefunden wurden (spart unnötige Requests)
+      const curFound = data.found_count || 0;
+      if ((activeSearchId === searchId || !activeSearchId) && curFound !== lastFoundCount) {
+        lastFoundCount = curFound;
         await loadResults(false);
         loadStats();
       }
@@ -1112,7 +1198,7 @@ function pollForResults(searchId) {
         showProgressBar(false);
       }, 2000);
     }
-  }, 750);
+  }, 1000);
 }
 
 async function runSearchNow(event, id) {
@@ -1175,6 +1261,11 @@ async function handleSearchFormSubmit(e) {
   const includeTerms = currentTerms.filter(t => t.type === "include").map(t => t.text.trim());
   const excludeTerms = currentTerms.filter(t => t.type === "exclude").map(t => `-${t.text.trim()}`);
 
+  const rawMinPrice = document.getElementById("s-min-price").value.trim();
+  const rawMaxPrice = document.getElementById("s-max-price").value.trim();
+  const parsedMinPrice = rawMinPrice !== "" && !isNaN(parseFloat(rawMinPrice)) ? parseFloat(rawMinPrice) : null;
+  const parsedMaxPrice = rawMaxPrice !== "" && !isNaN(parseFloat(rawMaxPrice)) ? parseFloat(rawMaxPrice) : null;
+
   const payload = {
     name: document.getElementById("s-name").value.trim(),
     query: includeTerms[0] || "",
@@ -1183,8 +1274,8 @@ async function handleSearchFormSubmit(e) {
     case_sensitive: document.getElementById("s-case-sensitive").checked,
     search_in_description: document.getElementById("s-search-in-desc").checked,
     ocr_images: document.getElementById("s-ocr-images").checked,
-    min_price: parseFloat(document.getElementById("s-min-price").value) || null,
-    max_price: parseFloat(document.getElementById("s-max-price").value) || null,
+    min_price: parsedMinPrice,
+    max_price: parsedMaxPrice,
     postal_code: document.getElementById("s-plz").value.trim(),
     radius: parseInt(document.getElementById("s-radius").value) || 0,
     shipping_type: document.getElementById("s-shipping").value,
@@ -1192,7 +1283,10 @@ async function handleSearchFormSubmit(e) {
     notify_email: document.getElementById("s-notify-email").checked,
     interval_minutes: parseInt(document.getElementById("s-interval").value) || 15,
     is_active: document.getElementById("s-is-active").checked,
-    platform: document.getElementById("s-platform") ? document.getElementById("s-platform").value : "both"
+    platform: document.getElementById("s-platform") ? document.getElementById("s-platform").value : "both",
+    max_pages: document.getElementById("s-max-pages") ? (parseInt(document.getElementById("s-max-pages").value) || 2) : 2,
+    silent_initial_scan: document.getElementById("s-silent-initial") ? document.getElementById("s-silent-initial").checked : true,
+    notify_price_drop: document.getElementById("s-notify-price-drop") ? document.getElementById("s-notify-price-drop").checked : true
   };
 
   try {
@@ -1297,7 +1391,9 @@ async function openSettingsModal() {
     const res = await fetch("/api/settings");
     const settings = await res.json();
 
-    document.getElementById("cfg-telegram-token").value = settings.telegram_bot_token || "";
+    const tgTokenEl = document.getElementById("cfg-telegram-token");
+    tgTokenEl.value = "";
+    tgTokenEl.placeholder = settings.telegram_bot_token_masked ? t("ph_secret_unchanged") : t("ph_bot_token");
     document.getElementById("cfg-telegram-chat-id").value = settings.telegram_chat_id || "";
     document.getElementById("cfg-email-host").value = settings.email_smtp_host || "";
     document.getElementById("cfg-email-port").value = settings.email_smtp_port || "465";
@@ -1310,7 +1406,10 @@ async function openSettingsModal() {
 
     // Facebook & KI-Einstellungen
     const fbCookieEl = document.getElementById("cfg-fb-cookie");
-    if (fbCookieEl) fbCookieEl.value = settings.facebook_session_cookie || "";
+    if (fbCookieEl) {
+      fbCookieEl.value = "";
+      fbCookieEl.placeholder = settings.facebook_session_cookie_masked ? t("ph_secret_unchanged") : "z. B. c_user=1000...; xs=...";
+    }
 
     const aiProvEl = document.getElementById("cfg-ai-provider");
     if (aiProvEl) {
@@ -1318,7 +1417,10 @@ async function openSettingsModal() {
       toggleAiFields(aiProvEl.value);
     }
     const aiKeyEl = document.getElementById("cfg-ai-api-key");
-    if (aiKeyEl) aiKeyEl.value = settings.ai_api_key || "";
+    if (aiKeyEl) {
+      aiKeyEl.value = "";
+      aiKeyEl.placeholder = settings.ai_api_key_masked ? t("ph_secret_unchanged") : "API-Key deines KI-Anbieters";
+    }
     const aiModelEl = document.getElementById("cfg-ai-model");
     if (aiModelEl) aiModelEl.value = settings.ai_model || "";
     const aiStyleEl = document.getElementById("cfg-ai-style");
@@ -1388,7 +1490,6 @@ async function handleSettingsFormSubmit(e) {
   const encVal = encEl ? encEl.value : "ssl";
 
   const payload = {
-    telegram_bot_token: document.getElementById("cfg-telegram-token").value.trim(),
     telegram_chat_id: document.getElementById("cfg-telegram-chat-id").value.trim(),
     email_smtp_host: document.getElementById("cfg-email-host").value.trim(),
     email_smtp_port: document.getElementById("cfg-email-port").value.trim(),
@@ -1397,13 +1498,20 @@ async function handleSettingsFormSubmit(e) {
     email_from: document.getElementById("cfg-email-from").value.trim(),
     email_to: document.getElementById("cfg-email-to").value.trim(),
     github_repo: document.getElementById("cfg-github-repo").value.trim(),
-    facebook_session_cookie: document.getElementById("cfg-fb-cookie") ? document.getElementById("cfg-fb-cookie").value.trim() : "",
     ai_provider: document.getElementById("cfg-ai-provider") ? document.getElementById("cfg-ai-provider").value : "heuristic",
-    ai_api_key: document.getElementById("cfg-ai-api-key") ? document.getElementById("cfg-ai-api-key").value.trim() : "",
     ai_model: document.getElementById("cfg-ai-model") ? document.getElementById("cfg-ai-model").value.trim() : "",
     ai_negotiation_style: document.getElementById("cfg-ai-style") ? document.getElementById("cfg-ai-style").value : "freundlich",
     ai_ollama_url: document.getElementById("cfg-ai-ollama-url") ? document.getElementById("cfg-ai-ollama-url").value.trim() : "http://localhost:11434"
   };
+
+  const tgToken = document.getElementById("cfg-telegram-token").value.trim();
+  if (tgToken) payload.telegram_bot_token = tgToken;
+
+  const fbCookie = document.getElementById("cfg-fb-cookie") ? document.getElementById("cfg-fb-cookie").value.trim() : "";
+  if (fbCookie) payload.facebook_session_cookie = fbCookie;
+
+  const aiKey = document.getElementById("cfg-ai-api-key") ? document.getElementById("cfg-ai-api-key").value.trim() : "";
+  if (aiKey) payload.ai_api_key = aiKey;
 
   const pass = document.getElementById("cfg-email-password").value;
   if (pass) {
@@ -1718,10 +1826,10 @@ function renderDealScoreCard(dealScore) {
   if (textEl) {
     let proCon = "";
     if (dealScore.pros && dealScore.pros.length > 0) {
-      proCon += `<div style="color: #15803d; margin-top: 4px;">• ${dealScore.pros.join("<br>• ")}</div>`;
+      proCon += `<div style="color: #15803d; margin-top: 4px;">• ${dealScore.pros.map(p => escapeHtml(p)).join("<br>• ")}</div>`;
     }
     if (dealScore.cons && dealScore.cons.length > 0) {
-      proCon += `<div style="color: #b91c1c; margin-top: 4px;">• ${dealScore.cons.join("<br>• ")}</div>`;
+      proCon += `<div style="color: #b91c1c; margin-top: 4px;">• ${dealScore.cons.map(c => escapeHtml(c)).join("<br>• ")}</div>`;
     }
     textEl.innerHTML = `<div>${escapeHtml(dealScore.verdict || '')}</div>${proCon}`;
   }
@@ -1753,7 +1861,7 @@ function renderSafetyScoreCard(safetyScore) {
   if (textEl) {
     let flagsHtml = "";
     if (safetyScore.flags && safetyScore.flags.length > 0) {
-      flagsHtml = `<div style="color: #b91c1c; font-weight: 500; margin-top: 4px;">Warnsignale:<br>• ${safetyScore.flags.join("<br>• ")}</div>`;
+      flagsHtml = `<div style="color: #b91c1c; font-weight: 500; margin-top: 4px;">Warnsignale:<br>• ${safetyScore.flags.map(f => escapeHtml(f)).join("<br>• ")}</div>`;
     }
     textEl.innerHTML = `<div>${escapeHtml(safetyScore.verdict || '')}</div>${flagsHtml}`;
   }

@@ -32,9 +32,11 @@ from app.database import (
     update_result_deal_score,
     update_result_safety_score,
     update_result_negotiation,
-    recheck_existing_results_for_search
+    recheck_existing_results_for_search,
+    mark_result_offline,
+    mark_result_online
 )
-from app.scraper import fetch_live_result_count, fetch_ad_details, DEFAULT_HEADERS
+from app.scraper import fetch_live_result_count, fetch_ad_details_extended, check_ad_online_status, DEFAULT_HEADERS
 from app.watcher import watcher_service
 from app.notifier import test_telegram_connection, test_email_connection
 from app.updater import check_for_github_update, perform_update, schedule_restart
@@ -90,6 +92,9 @@ class SearchCreateUpdate(BaseModel):
     is_active: Optional[bool] = True
     interval_minutes: Optional[int] = 15
     platform: Optional[str] = "both"
+    max_pages: Optional[int] = 2
+    silent_initial_scan: Optional[bool] = True
+    notify_price_drop: Optional[bool] = True
 
 class StatusUpdate(BaseModel):
     status: str  # 'new', 'starred', 'dismissed', 'read'
@@ -139,7 +144,7 @@ async def api_get_searches():
     return get_all_searches()
 
 @app.get("/api/searches/preview-count")
-async def api_preview_count(
+def api_preview_count(
     query: Optional[str] = "",
     min_price: Optional[float] = None,
     max_price: Optional[float] = None,
@@ -198,6 +203,8 @@ async def api_run_search(search_id: int, bg: BackgroundTasks, clear_existing: bo
     search = get_search(search_id)
     if not search:
         raise HTTPException(status_code=404, detail="Suchauftrag nicht gefunden")
+    if watcher_service.is_search_running(search_id):
+        return {"success": True, "already_running": True, "message": "Suche läuft bereits im Hintergrund"}
     if clear_existing:
         clear_results(search_id)
     watcher_service.set_scan_progress(search_id, is_scanning=True, progress=5, step_text="Suche manuell ausgelöst...", found_count=0, total_ads=0)
@@ -207,7 +214,7 @@ async def api_run_search(search_id: int, bg: BackgroundTasks, clear_existing: bo
 # --- API: Ergebnisse ---
 
 @app.get("/api/results")
-async def api_get_results(
+def api_get_results(
     search_id: Optional[int] = None,
     status: Optional[str] = None,
     platform_filter: Optional[str] = None,
@@ -216,7 +223,9 @@ async def api_get_results(
     max_price: Optional[float] = None,
     search_term: Optional[str] = None,
     sort_by: Optional[str] = "newest",
-    limit: int = 150
+    limit: int = 150,
+    offset: int = 0,
+    include_offline: bool = False
 ):
     effective_min = min_price
     effective_max = max_price
@@ -237,7 +246,9 @@ async def api_get_results(
         max_price=effective_max,
         search_term=search_term,
         sort_by=sort_by or "newest",
-        limit=limit
+        limit=limit,
+        offset=offset,
+        include_offline=include_offline
     )
 
 @app.post("/api/results/{result_id}/status")
@@ -261,17 +272,27 @@ async def api_update_notes(result_id: int, data: NoteUpdate):
     return {"success": True, "notes": data.notes}
 
 @app.get("/api/results/{result_id}/details")
-async def api_get_result_details(result_id: int):
+def api_get_result_details(result_id: int):
     res = get_result_by_id(result_id)
     if not res:
         raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
 
     desc = res.get("description") or ""
     images = res.get("images") or []
-    # Falls die Beschreibung noch unvollständig ist (< 80 Zeichen) oder Bilder fehlen, von Kleinanzeigen nachladen
+    # Falls Beschreibung/Bilder unvollständig sind, von Kleinanzeigen nachladen & Online-Status prüfen
     if (len(desc) < 80 or len(images) <= 1) and res.get("url") and res.get("platform") != "facebook":
         try:
-            full_desc, new_images, pub_date = fetch_ad_details(res["url"], DEFAULT_HEADERS)
+            det = fetch_ad_details_extended(res["url"], DEFAULT_HEADERS)
+            if det["is_online"] is False:
+                mark_result_offline(result_id)
+                res["is_online"] = False
+            elif det["is_online"] is True:
+                mark_result_online(result_id, is_reserved=det.get("is_reserved", False))
+                res["is_online"] = True
+                res["is_reserved"] = bool(det.get("is_reserved", False))
+
+            full_desc = det.get("description") or ""
+            new_images = det.get("images") or []
             updated = False
             if full_desc and len(full_desc) > len(desc):
                 desc = full_desc
@@ -285,6 +306,27 @@ async def api_get_result_details(result_id: int):
                 res["images"] = images
         except Exception as e:
             logger.warning(f"Konnte Details für Inserat {result_id} nicht nachladen: {e}")
+    elif res.get("url") and res.get("is_online") and res.get("platform") != "facebook":
+        # Leichter Live-Verfügbarkeitscheck wenn Anzeige seit > 15 Min. nicht mehr gesehen wurde
+        try:
+            last_seen = res.get("last_seen_at") or res.get("found_at") or ""
+            stale = True
+            if last_seen:
+                try:
+                    stale = (datetime.now() - datetime.fromisoformat(last_seen)).total_seconds() > 900
+                except Exception:
+                    stale = True
+            if stale:
+                live = check_ad_online_status(res["url"], platform=res.get("platform", "kleinanzeigen"))
+                if live["is_online"] is False:
+                    mark_result_offline(result_id)
+                    res["is_online"] = False
+                elif live["is_online"] is True:
+                    mark_result_online(result_id, is_reserved=live.get("is_reserved", False))
+                    res["is_online"] = True
+                    res["is_reserved"] = bool(live.get("is_reserved", False))
+        except Exception:
+            pass
 
     # Automatische KI-Deal- und Betrugs-Analyse, falls noch nicht erfolgt
     if not res.get("deal_score") or not res.get("safety_score"):
@@ -322,7 +364,7 @@ async def api_get_result_details(result_id: int):
     return res
 
 @app.post("/api/results/{result_id}/evaluate-ai")
-async def api_evaluate_ai(result_id: int):
+def api_evaluate_ai(result_id: int):
     res = get_result_by_id(result_id)
     if not res:
         raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
@@ -365,7 +407,7 @@ async def api_get_negotiation(result_id: int):
     return res.get("negotiation") or {}
 
 @app.post("/api/results/{result_id}/negotiation/step")
-async def api_step_negotiation(result_id: int, data: NegotiationStepRequest):
+def api_step_negotiation(result_id: int, data: NegotiationStepRequest):
     res = get_result_by_id(result_id)
     if not res:
         raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
@@ -420,35 +462,50 @@ async def api_step_negotiation(result_id: int, data: NegotiationStepRequest):
 
 # --- API: Einstellungen ---
 
+SECRET_SETTING_KEYS = (
+    "email_smtp_password",
+    "ai_api_key",
+    "telegram_bot_token",
+    "facebook_session_cookie",
+)
+
 @app.get("/api/settings")
-async def api_get_settings():
+def api_get_settings():
     s = get_settings()
-    # Maskiere Passwort aus Sicherheitsgründen in der Anzeige
-    if s.get("email_smtp_password"):
-        s["email_smtp_password_masked"] = True
-    else:
-        s["email_smtp_password_masked"] = False
+    # Sensible Zugangsdaten niemals im Klartext an das Frontend ausliefern
+    for key in SECRET_SETTING_KEYS:
+        has_val = bool(s.get(key))
+        s[f"{key}_masked"] = has_val
+        s[key] = ""
     return s
 
 @app.post("/api/settings")
-async def api_save_settings(data: Dict[str, Any]):
+def api_save_settings(data: Dict[str, Any]):
     current = get_settings()
-    # Wenn kein neues Passwort übergeben wurde, das alte behalten
-    if not data.get("email_smtp_password") and current.get("email_smtp_password"):
-        data["email_smtp_password"] = current["email_smtp_password"]
-    save_settings(data)
+    payload = dict(data)
+    # Leere Secret-Felder überschreiben bestehende gespeicherte Werte nicht (außer explizites clear_<key>)
+    for key in SECRET_SETTING_KEYS:
+        clear_flag = payload.pop(f"clear_{key}", False)
+        if clear_flag:
+            payload[key] = ""
+        elif not payload.get(key) and current.get(key):
+            payload[key] = current[key]
+    save_settings(payload)
     return {"success": True}
 
 @app.post("/api/settings/test-telegram")
-async def api_test_telegram(data: Dict[str, str]):
-    token = data.get("telegram_bot_token") or get_settings().get("telegram_bot_token")
-    chat_id = data.get("telegram_chat_id") or get_settings().get("telegram_chat_id")
+def api_test_telegram(data: Dict[str, str]):
+    current = get_settings()
+    token = data.get("telegram_bot_token") or current.get("telegram_bot_token")
+    chat_id = data.get("telegram_chat_id") or current.get("telegram_chat_id")
     return test_telegram_connection(token, chat_id)
 
 @app.post("/api/settings/test-email")
-async def api_test_email(data: Dict[str, Any]):
+def api_test_email(data: Dict[str, Any]):
     current = get_settings()
-    merged = {**current, **data}
+    merged = {**current, **{k: v for k, v in data.items() if v != "" or k != "email_smtp_password"}}
+    if not merged.get("email_smtp_password") and current.get("email_smtp_password"):
+        merged["email_smtp_password"] = current["email_smtp_password"]
     return test_email_connection(merged)
 
 # --- API: System & GitHub Updater ---
@@ -461,11 +518,11 @@ async def api_get_version():
     }
 
 @app.get("/api/system/update/check")
-async def api_update_check():
+def api_update_check():
     return check_for_github_update()
 
 @app.post("/api/system/update/perform")
-async def api_update_perform():
+def api_update_perform():
     return perform_update()
 
 @app.post("/api/system/restart")

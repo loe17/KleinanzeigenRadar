@@ -147,6 +147,9 @@
       <div class="results-container" id="results-container">
         <!-- Dynamischer Inhalt -->
       </div>
+      <div id="results-pagination" style="display: none; text-align: center; margin: 18px 0 28px;">
+        <button type="button" class="btn btn-secondary" id="btn-load-more" data-i18n="btn_load_more">Weitere Treffer laden</button>
+      </div>
 
     </main>
   </div>
@@ -296,6 +299,15 @@
                 <option value="60" data-i18n="opt_interval_60">Jede Stunde</option>
               </select>
             </div>
+            <div class="form-group" style="flex: 1;">
+              <label class="form-label" data-i18n="lbl_max_pages">Suchseiten pro Lauf</label>
+              <select class="form-control" id="s-max-pages">
+                <option value="1">1 Seite</option>
+                <option value="2" selected>2 Seiten (Standard)</option>
+                <option value="3">3 Seiten</option>
+                <option value="5">5 Seiten</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-row">
@@ -352,6 +364,17 @@
             </label>
           </div>
 
+          <div class="form-row" style="margin-top: 6px;">
+            <label class="form-check" style="flex: 1;">
+              <input type="checkbox" id="s-silent-initial" checked>
+              <span data-i18n="chk_silent_initial">Erstlauf still importieren (kein Benachrichtigungs-Spam)</span>
+            </label>
+            <label class="form-check" style="flex: 1;">
+              <input type="checkbox" id="s-notify-price-drop" checked>
+              <span data-i18n="chk_notify_price_drop">Bei Preissenkung benachrichtigen</span>
+            </label>
+          </div>
+
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="modal-search" data-i18n="btn_cancel">Abbrechen</button>
@@ -390,6 +413,8 @@
             </a>
           </div>
         </div>
+
+        <div id="detail-availability-banner" style="display: none; padding: 8px 12px; border-radius: var(--radius-md); font-size: 12.5px; font-weight: 600; margin-bottom: 12px;"></div>
 
         <div style="display: flex; gap: 16px; font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; flex-wrap: wrap;">
           <span id="detail-location"></span>
@@ -499,7 +524,7 @@
             <div class="form-row">
               <div class="form-group" style="flex: 2;">
                 <label class="form-label" data-i18n="lbl_bot_token">Bot Token</label>
-                <input type="text" class="form-control" id="cfg-telegram-token" placeholder="z. B. 123456789:AAHfk...">
+                <input type="password" class="form-control" id="cfg-telegram-token" placeholder="z. B. 123456789:AAHfk...">
               </div>
               <div class="form-group" style="flex: 1;">
                 <label class="form-label" data-i18n="lbl_chat_id">Chat-ID</label>
