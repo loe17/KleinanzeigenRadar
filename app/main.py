@@ -113,6 +113,7 @@ class SearchCreateUpdate(BaseModel):
     max_pages: Optional[int] = 2
     silent_initial_scan: Optional[bool] = True
     notify_price_drop: Optional[bool] = True
+    exclude_wanted: Optional[bool] = True
 
 class StatusUpdate(BaseModel):
     status: str  # 'new', 'starred', 'dismissed', 'read'
@@ -134,6 +135,7 @@ class PreviewStatsRequest(BaseModel):
     radius: Optional[int] = 0
     search_in_description: Optional[bool] = True
     case_sensitive: Optional[bool] = False
+    exclude_wanted: Optional[bool] = True
 
 class AnalyzeExamplesRequest(BaseModel):
     urls: List[str] = []
@@ -212,7 +214,8 @@ def api_preview_stats(data: PreviewStatsRequest):
         postal_code=data.postal_code or "",
         radius=data.radius or 0,
         search_in_description=bool(data.search_in_description),
-        case_sensitive=bool(data.case_sensitive)
+        case_sensitive=bool(data.case_sensitive),
+        exclude_wanted=bool(data.exclude_wanted)
     )
 
 @app.post("/api/searches/analyze-examples")

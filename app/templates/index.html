@@ -208,75 +208,101 @@
               </div>
               <div class="search-help-grid">
                 <div class="search-help-card">
-                  <div class="help-card-badge" data-i18n="help_badge_or">ODER-Suche (|)</div>
-                  <p data-i18n="help_desc_or">Mindestens einer der durch senkrechten Strich getrennten Begriffe muss vorkommen.</p>
+                  <div class="help-card-badge" data-i18n="help_badge_or">ODER-Suche (|) – unlimitiert</div>
+                  <p data-i18n="help_desc_or">Mindestens einer der durch | getrennten Begriffe muss vorkommen (beliebig viele Modelle/Varianten). Klicke zum Übernehmen:</p>
                   <div class="help-examples">
-                    <code>Laptop | Notebook</code>
-                    <code>Sofa | Couch</code>
-                    <code>15*" | 17*"</code>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('Laptop | Notebook', 'include')">Laptop | Notebook</code>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('Sofa | Couch', 'include')">Sofa | Couch</code>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('15*&quot; | 17*&quot;', 'include')">15*" | 17*"</code>
                   </div>
                 </div>
                 <div class="search-help-card">
                   <div class="help-card-badge" data-i18n="help_badge_wildcard">Teilwörter &amp; Joker (*)</div>
-                  <p data-i18n="help_desc_wildcard">Mit Sternchen findest du Begriffe auch innerhalb zusammengesetzter Wörter.</p>
+                  <p data-i18n="help_desc_wildcard">Mit Sternchen findest du Begriffe auch innerhalb zusammengesetzter Wörter:</p>
                   <div class="help-examples">
-                    <code>*15*</code> <span class="help-subtext">(15Zoll, XPS15)</span><br>
-                    <code>-*defekt*</code> <span class="help-subtext">(Teildefekt, defekt)</span>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('*15*', 'include')">*15*</code> <span class="help-subtext">(15Zoll, XPS15)</span><br>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('*defekt*', 'exclude')">*defekt*</code> <span class="help-subtext">(Teildefekt, defekt)</span>
                   </div>
                 </div>
                 <div class="search-help-card">
                   <div class="help-card-badge" data-i18n="help_badge_units">Einheiten &amp; Speicher</div>
-                  <p data-i18n="help_desc_units">Automatische Toleranz für Leerzeichen und Schreibweisen zwischen Zahl und Einheit.</p>
+                  <p data-i18n="help_desc_units">Automatische Toleranz für Leerzeichen und Schreibweisen zwischen Zahl und Einheit:</p>
                   <div class="help-examples">
-                    <code>*16*GB</code> <span class="help-subtext">(16GB, 16 GB, RAM: 16 GB)</span><br>
-                    <code>1TB</code> <span class="help-subtext">(1TB, 1 TB)</span>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('*16*GB', 'include')">*16*GB</code> <span class="help-subtext">(16GB, 16 GB, RAM: 16 GB)</span><br>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('1TB', 'include')">1TB</code> <span class="help-subtext">(1TB, 1 TB)</span>
                   </div>
                 </div>
                 <div class="search-help-card">
                   <div class="help-card-badge" data-i18n="help_badge_dimensions">Maße &amp; Displaygrößen</div>
-                  <p data-i18n="help_desc_dimensions">Erkennt Zollzeichen, Zoll-Ausschreibungen und Zentimeter-Maße vollautomatisch.</p>
+                  <p data-i18n="help_desc_dimensions">Erkennt Zollzeichen, Zoll-Ausschreibungen und Zentimeter-Maße vollautomatisch:</p>
                   <div class="help-examples">
-                    <code>15*"</code> <span class="help-subtext">(15,6 Zoll, 15 Zoll, 15", 15.6")</span><br>
-                    <code>120cm</code> <span class="help-subtext">(120cm, 120 cm, 120-cm)</span>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('15*&quot;', 'include')">15*"</code> <span class="help-subtext">(15,6 Zoll, 15 Zoll, 15")</span><br>
+                    <code style="cursor:pointer;" onclick="applyHelpExample('120cm', 'include')">120cm</code> <span class="help-subtext">(120cm, 120 cm, 120-cm)</span>
                   </div>
                 </div>
                 <div class="search-help-card full-width">
                   <div class="help-card-badge" data-i18n="help_badge_logic">Suchlogik (Grün vs. Rot)</div>
                   <p data-i18n="help_desc_logic">
-                    <b>Grün (Suchbegriffe):</b> Müssen <u>alle</u> in der Anzeige vorkommen (im Titel, im Text oder auf Fotos).<br>
+                    <b>Grün (Suchbegriffe):</b> Müssen <u>alle</u> in der Anzeige vorkommen (UND). Klicke auf einen bestehenden Chip, um ihn zu bearbeiten.<br>
                     <b>Rot (Ausschlussbegriffe):</b> Schließt das Angebot sofort aus, wenn auch nur <u>einer</u> der Begriffe vorkommt.
                   </p>
                 </div>
               </div>
             </div>
 
-            <div class="term-builder-row">
-              <input type="text" class="form-control" id="term-input" placeholder="Begriff eingeben (z. B. Dell Latitude, *15* oder defekt)...">
-              <select class="form-control" id="term-type" style="width: auto; min-width: 185px;">
-                <option value="include" data-i18n="term_type_include">Suchbegriff (Wird gesucht)</option>
-                <option value="exclude" data-i18n="term_type_exclude">Ausschlussbegriff (Wird aussortiert)</option>
-              </select>
-              <button type="button" class="btn btn-primary" id="btn-add-term">
-                <span class="icon-wrap" id="icon-btn-add-term"></span>
-                <span data-i18n="btn_add_term">Hinzufügen</span>
-              </button>
+            <!-- GRÜNER BEREICH: Suchbegriffe (Muss vorkommen) -->
+            <div style="background: rgba(34, 197, 94, 0.05); border: 1px solid rgba(34, 197, 94, 0.25); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 10px;">
+              <div style="font-size: 12px; font-weight: 600; color: #15803d; margin-bottom: 6px;" data-i18n="lbl_include_box">
+                Muss vorkommen (Grün – mehrere Begriffe werden mit UND kombiniert)
+              </div>
+              <div class="term-builder-row">
+                <input type="text" class="form-control" id="term-input" placeholder="Suchbegriff eingeben (z. B. K2 Plus | K2 Pro oder *16*GB)...">
+                <button type="button" class="btn btn-primary" id="btn-add-term" style="white-space: nowrap;">
+                  <span class="icon-wrap" id="icon-btn-add-term"></span>
+                  <span data-i18n="btn_add_include">Suchbegriff</span>
+                </button>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-wildcard" style="font-size: 11.5px; padding: 3px 8px;" title="Wortteil-Suche (*...*) einfügen">
+                  <code>*</code> <span data-i18n="btn_helper_wildcard">Wortteil (*)</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-or" style="font-size: 11.5px; padding: 3px 8px;" title="ODER-Alternative (|) einfügen">
+                  <code>|</code> <span data-i18n="btn_helper_or">ODER (|)</span>
+                </button>
+                <label class="form-check" style="margin: 0; font-size: 11.5px; color: var(--text-secondary);">
+                  <input type="checkbox" id="chk-auto-wildcard">
+                  <span data-i18n="chk_auto_wildcard">Automatisch als Wortteil (*...*) hinzufügen</span>
+                </label>
+              </div>
             </div>
 
-            <!-- Schnell-Buttons für Wortteile (*) & ODER (|) + Live-Klartext-Vorschau -->
-            <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-wildcard" style="font-size: 11.5px; padding: 3px 8px;" title="Wortteil-Suche (*...*) einfügen">
-                <code>*</code> <span data-i18n="btn_helper_wildcard">Wortteil (*)</span>
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-or" style="font-size: 11.5px; padding: 3px 8px;" title="ODER-Alternative (|) einfügen">
-                <code>|</code> <span data-i18n="btn_helper_or">ODER (|)</span>
-              </button>
-              <span style="font-size: 11.5px; color: var(--text-secondary);" data-i18n="hint_quick_helpers">Mehrere grüne Begriffe werden immer mit UND kombiniert.</span>
+            <!-- ROTER BEREICH: Ausschlussbegriffe (Darf NICHT vorkommen) -->
+            <div style="background: rgba(239, 68, 68, 0.04); border: 1px solid rgba(239, 68, 68, 0.22); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 10px;">
+              <div style="font-size: 12px; font-weight: 600; color: #dc2626; margin-bottom: 6px;" data-i18n="lbl_exclude_box">
+                Darf NICHT vorkommen (Rot – wird sofort aussortiert)
+              </div>
+              <div class="term-builder-row">
+                <input type="text" class="form-control" id="exclude-term-input" placeholder="Ausschlussbegriff eingeben (z. B. defekt, bastler, zubehör)...">
+                <button type="button" class="btn btn-secondary" id="btn-add-exclude-term" style="white-space: nowrap; color: #dc2626; border-color: rgba(239, 68, 68, 0.4);">
+                  <span data-i18n="btn_add_exclude">- Ausschließen</span>
+                </button>
+              </div>
+              <!-- 1-Klick Schnell-Ausschlüsse -->
+              <div style="display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap;">
+                <span style="font-size: 11.5px; color: var(--text-secondary);" data-i18n="lbl_quick_excludes">Schnell-Ausschluss:</span>
+                <label class="quick-exclude-chip" id="chip-exclude-wanted" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.1); color: #b91c1c; cursor: pointer; font-weight: 500;">
+                  <input type="checkbox" id="s-exclude-wanted" checked style="margin: 0;">
+                  <span data-i18n="chk_exclude_wanted">Gesuche / „Suche“ ausschließen</span>
+                </label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-defect" style="font-size: 11.5px; padding: 3px 9px; border-radius: 999px;" data-i18n="btn_preset_defect">+ Defekt / Bastler</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-accessories" style="font-size: 11.5px; padding: 3px 9px; border-radius: 999px;" data-i18n="btn_preset_accessories">+ Zubehör / Ersatzteile</button>
+              </div>
             </div>
-            <div id="terms-readable-summary" style="font-size: 12px; color: var(--text-secondary); background: var(--bg-subtle); border-radius: var(--radius-sm); padding: 6px 10px; margin-top: 6px; line-height: 1.45; display: none;"></div>
 
-            <div class="form-hint" data-i18n="hint_terms_section">Suchbegriffe (grün) werden gesucht. Tipp: Nutze Sternchen (*) wie *15* für Wortteile oder ODER (|) wie Laptop | Notebook. Klicke auf das (i) für viele clevere Beispiele.</div>
+            <!-- Live-Klartext-Vorschau -->
+            <div id="terms-readable-summary" style="font-size: 12px; color: var(--text-secondary); background: var(--bg-subtle); border-radius: var(--radius-sm); padding: 7px 10px; margin-bottom: 8px; line-height: 1.5; display: none;"></div>
 
-            <!-- Liste der hinterlegten Begriffe -->
+            <!-- Liste der hinterlegten Begriffe (Klick zum Bearbeiten) -->
             <div class="terms-container" id="terms-list-container">
               <!-- Dynamische Badges -->
             </div>

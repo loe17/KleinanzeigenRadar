@@ -317,15 +317,34 @@ function setupEventListeners() {
     });
   }
 
-  // Begriff hinzufügen, Schnell-Buttons (* / |), Beispielanzeigen & Live-Vorschau
+  // Begriff hinzufügen (Grün & Rot getrennt), Schnell-Buttons, Presets, Beispielanzeigen & Live-Vorschau
   const btnAddTerm = document.getElementById("btn-add-term");
-  if (btnAddTerm) btnAddTerm.addEventListener("click", addTermFromInput);
+  if (btnAddTerm) btnAddTerm.addEventListener("click", () => addTermFromInput("include"));
+
+  const btnAddExclude = document.getElementById("btn-add-exclude-term");
+  if (btnAddExclude) btnAddExclude.addEventListener("click", () => addTermFromInput("exclude"));
 
   const btnInsertWildcard = document.getElementById("btn-insert-wildcard");
   if (btnInsertWildcard) btnInsertWildcard.addEventListener("click", insertWildcardHelper);
 
   const btnInsertOr = document.getElementById("btn-insert-or");
   if (btnInsertOr) btnInsertOr.addEventListener("click", insertOrHelper);
+
+  const btnPresetDefect = document.getElementById("btn-preset-defect");
+  if (btnPresetDefect) {
+    btnPresetDefect.addEventListener("click", () => toggleQuickExcludeTerm("*defekt* | bastler | ersatzteil"));
+  }
+  const btnPresetAcc = document.getElementById("btn-preset-accessories");
+  if (btnPresetAcc) {
+    btnPresetAcc.addEventListener("click", () => toggleQuickExcludeTerm("zubehör | druckplatte | *hülle* | *kabel*"));
+  }
+  const chkExcludeWanted = document.getElementById("s-exclude-wanted");
+  if (chkExcludeWanted) {
+    chkExcludeWanted.addEventListener("change", () => {
+      updateTermsReadableSummary();
+      updateLiveCountPreview();
+    });
+  }
 
   const btnAnalyzeExamples = document.getElementById("btn-analyze-examples");
   if (btnAnalyzeExamples) btnAnalyzeExamples.addEventListener("click", analyzeExampleAdsFromInput);
@@ -335,19 +354,23 @@ function setupEventListeners() {
     termInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        addTermFromInput();
+        addTermFromInput("include");
       }
     });
-    termInput.addEventListener("input", () => {
-      updateTermsReadableSummary();
-    });
-    termInput.addEventListener("input", debounce(updateLiveCountPreview, 350));
+    termInput.addEventListener("input", () => updateTermsReadableSummary());
+    termInput.addEventListener("input", debounce(updateLiveCountPreview, 400));
   }
 
-  const termType = document.getElementById("term-type");
-  if (termType) {
-    termType.addEventListener("change", () => updateTermsReadableSummary());
-    termType.addEventListener("change", debounce(updateLiveCountPreview, 350));
+  const excludeInput = document.getElementById("exclude-term-input");
+  if (excludeInput) {
+    excludeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addTermFromInput("exclude");
+      }
+    });
+    excludeInput.addEventListener("input", () => updateTermsReadableSummary());
+    excludeInput.addEventListener("input", debounce(updateLiveCountPreview, 400));
   }
 
   ["s-min-price", "s-max-price", "s-plz", "s-radius"].forEach(id => {
@@ -1013,17 +1036,58 @@ function renderTermsList() {
   currentTerms.forEach((term, idx) => {
     const pill = document.createElement("span");
     pill.className = `term-pill ${term.type}`;
+    pill.style.cursor = "pointer";
+    pill.title = "Klicken zum Bearbeiten";
     const icon = term.type === "include" ? getSvgIcon("check", 11) : getSvgIcon("x", 11);
     const prefix = term.type === "include" ? "+" : "-";
+    const displayText = term.text.includes("|")
+      ? term.text.split("|").map(p => escapeHtml(p.trim())).filter(Boolean).join(" <em style='opacity:0.7; font-style:normal; font-weight:400;'>oder</em> ")
+      : escapeHtml(term.text);
 
     pill.innerHTML = `
       ${icon}
-      <span>${prefix} ${escapeHtml(term.text)}</span>
-      <button type="button" class="btn-remove-term" title="Entfernen" onclick="removeTerm(${idx})">&times;</button>
+      <span onclick="editTerm(${idx})">${prefix} ${displayText}</span>
+      <button type="button" class="btn-remove-term" title="Entfernen" onclick="event.stopPropagation(); removeTerm(${idx})">&times;</button>
     `;
     container.appendChild(pill);
   });
   updateTermsReadableSummary();
+}
+
+function editTerm(index) {
+  if (index < 0 || index >= currentTerms.length) return;
+  const term = currentTerms[index];
+  currentTerms.splice(index, 1);
+  const inputId = term.type === "exclude" ? "exclude-term-input" : "term-input";
+  const input = document.getElementById(inputId);
+  if (input) {
+    input.value = term.text;
+    input.focus();
+  }
+  renderTermsList();
+  updateLiveCountPreview();
+}
+
+function applyHelpExample(text, type = "include") {
+  const inputId = type === "exclude" ? "exclude-term-input" : "term-input";
+  const input = document.getElementById(inputId);
+  if (input) {
+    input.value = text;
+    input.focus();
+    updateTermsReadableSummary();
+    updateLiveCountPreview();
+  }
+}
+
+function toggleQuickExcludeTerm(termText) {
+  const existsIdx = currentTerms.findIndex(t => t.type === "exclude" && t.text.toLowerCase() === termText.toLowerCase());
+  if (existsIdx >= 0) {
+    currentTerms.splice(existsIdx, 1);
+  } else {
+    currentTerms.push({ text: termText, type: "exclude" });
+  }
+  renderTermsList();
+  updateLiveCountPreview();
 }
 
 function insertWildcardHelper() {
@@ -1076,30 +1140,42 @@ function updateTermsReadableSummary() {
   const box = document.getElementById("terms-readable-summary");
   if (!box) return;
 
-  const typedVal = document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "";
-  const typedType = document.getElementById("term-type") ? document.getElementById("term-type").value : "include";
+  const typedInc = document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "";
+  const typedExc = document.getElementById("exclude-term-input") ? document.getElementById("exclude-term-input").value.trim() : "";
+  const excludeWanted = document.getElementById("s-exclude-wanted") ? document.getElementById("s-exclude-wanted").checked : false;
 
   const effectiveTerms = [...currentTerms];
-  if (typedVal && !effectiveTerms.some(x => x.text.toLowerCase() === typedVal.toLowerCase())) {
-    effectiveTerms.push({ text: typedVal, type: typedType });
+  if (typedInc && !effectiveTerms.some(x => x.type === "include" && x.text.toLowerCase() === typedInc.toLowerCase())) {
+    effectiveTerms.push({ text: typedInc, type: "include" });
+  }
+  if (typedExc && !effectiveTerms.some(x => x.type === "exclude" && x.text.toLowerCase() === typedExc.toLowerCase())) {
+    effectiveTerms.push({ text: typedExc, type: "exclude" });
   }
 
   const includes = effectiveTerms.filter(x => x.type !== "exclude" && x.text.trim());
   const excludes = effectiveTerms.filter(x => x.type === "exclude" && x.text.trim());
 
-  if (includes.length === 0 && excludes.length === 0) {
+  if (includes.length === 0 && excludes.length === 0 && !excludeWanted) {
     box.style.display = "none";
     return;
   }
 
+  let queryCount = 1;
+  includes.forEach(inc => {
+    const alts = inc.text.split("|").map(a => a.trim()).filter(Boolean);
+    if (alts.length > 1) queryCount *= alts.length;
+  });
+
   let parts = [];
   if (includes.length > 0) {
     const incHtml = includes.map(x => _formatReadableTerm(x.text)).join(" <span style='color: #16a34a; font-weight: 700;'>UND</span> ");
-    parts.push(`<span style="color: #15803d; font-weight: 600;">Gesucht:</span> ${incHtml}`);
+    const qNote = queryCount > 1 ? ` <span style="opacity: 0.75;">(${queryCount} Abfragen)</span>` : "";
+    parts.push(`<span style="color: #15803d; font-weight: 600;">Gesucht:</span> ${incHtml}${qNote}`);
   }
-  if (excludes.length > 0) {
-    const excHtml = excludes.map(x => _formatReadableTerm(x.text)).join(", ");
-    parts.push(`<span style="color: #dc2626; font-weight: 600;">Ausgeschlossen:</span> ${excHtml}`);
+  if (excludes.length > 0 || excludeWanted) {
+    const excList = excludes.map(x => _formatReadableTerm(x.text));
+    if (excludeWanted) excList.unshift("<b>Gesuche / „Suche“</b>");
+    parts.push(`<span style="color: #dc2626; font-weight: 600;">Ausgeschlossen:</span> ${excList.join(", ")}`);
   }
 
   box.innerHTML = parts.join(" &nbsp;&bull;&nbsp; ");
@@ -1175,18 +1251,31 @@ async function analyzeExampleAdsFromInput() {
   }
 }
 
-function addTermFromInput() {
-  const input = document.getElementById("term-input");
-  const typeSelect = document.getElementById("term-type");
-  if (!input || !typeSelect) return;
+function addTermFromInput(forcedType = "include") {
+  const type = forcedType === "exclude" ? "exclude" : "include";
+  const input = document.getElementById(type === "exclude" ? "exclude-term-input" : "term-input");
+  if (!input) return;
 
-  const text = input.value.trim();
-  const type = typeSelect.value || "include";
+  let text = input.value.trim();
   if (!text) return;
 
+  // Falls Power-User "-wort" im grünen Feld eintippt, automatisch als Ausschluss übernehmen
+  let finalType = type;
+  if (type === "include" && (text.startsWith("-") || text.startsWith("!"))) {
+    finalType = "exclude";
+    text = text.slice(1).trim();
+    if (!text) return;
+  }
+
+  // Optional: Auto-Wildcard (*...*) für grüne Suchbegriffe
+  const autoWild = document.getElementById("chk-auto-wildcard");
+  if (finalType === "include" && autoWild && autoWild.checked && !text.includes("*") && !text.includes("|")) {
+    text = `*${text}*`;
+  }
+
   // Verhindern von Duplikaten
-  if (!currentTerms.some(t => t.text.toLowerCase() === text.toLowerCase())) {
-    currentTerms.push({ text: text, type: type });
+  if (!currentTerms.some(t => t.type === finalType && t.text.toLowerCase() === text.toLowerCase())) {
+    currentTerms.push({ text: text, type: finalType });
     renderTermsList();
     updateLiveCountPreview();
   }
@@ -1194,6 +1283,8 @@ function addTermFromInput() {
   input.value = "";
   input.focus();
 }
+
+let livePreviewAbortController = null;
 
 function removeTerm(index) {
   if (index >= 0 && index < currentTerms.length) {
@@ -1209,12 +1300,16 @@ async function updateLiveCountPreview() {
   const iconEl = document.getElementById("icon-live-preview");
   if (!box || !textEl || !iconEl) return;
 
-  const typedVal = (document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "");
-  const typedType = document.getElementById("term-type") ? document.getElementById("term-type").value : "include";
+  const typedInc = document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "";
+  const typedExc = document.getElementById("exclude-term-input") ? document.getElementById("exclude-term-input").value.trim() : "";
+  const excludeWanted = document.getElementById("s-exclude-wanted") ? document.getElementById("s-exclude-wanted").checked : true;
 
   const effectiveTerms = currentTerms.map(t => ({ text: t.text.trim(), type: t.type || "include" })).filter(t => t.text);
-  if (typedVal && !effectiveTerms.some(t => t.text.toLowerCase() === typedVal.toLowerCase())) {
-    effectiveTerms.push({ text: typedVal, type: typedType });
+  if (typedInc && !effectiveTerms.some(t => t.type === "include" && t.text.toLowerCase() === typedInc.toLowerCase())) {
+    effectiveTerms.push({ text: typedInc, type: "include" });
+  }
+  if (typedExc && !effectiveTerms.some(t => t.type === "exclude" && t.text.toLowerCase() === typedExc.toLowerCase())) {
+    effectiveTerms.push({ text: typedExc, type: "exclude" });
   }
 
   const hasInclude = effectiveTerms.some(t => t.type === "include");
@@ -1224,6 +1319,11 @@ async function updateLiveCountPreview() {
     textEl.innerText = t("live_count_prompt");
     return;
   }
+
+  if (livePreviewAbortController) {
+    livePreviewAbortController.abort();
+  }
+  livePreviewAbortController = new AbortController();
 
   // Ladezustand anzeigen
   box.className = "live-preview-box is-loading";
@@ -1242,14 +1342,16 @@ async function updateLiveCountPreview() {
     postal_code: plz,
     radius: parseInt(radiusRaw) || 0,
     search_in_description: document.getElementById("s-search-in-desc") ? document.getElementById("s-search-in-desc").checked : true,
-    case_sensitive: document.getElementById("s-case-sensitive") ? document.getElementById("s-case-sensitive").checked : false
+    case_sensitive: document.getElementById("s-case-sensitive") ? document.getElementById("s-case-sensitive").checked : false,
+    exclude_wanted: excludeWanted
   };
 
   try {
     const res = await fetch("/api/searches/preview-stats", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: livePreviewAbortController.signal
     });
     const data = await res.json();
     const strictCount = data.estimated_strict || 0;
@@ -1270,6 +1372,7 @@ async function updateLiveCountPreview() {
       textEl.innerText = t("live_count_zero");
     }
   } catch (err) {
+    if (err && err.name === "AbortError") return;
     box.className = "live-preview-box";
     iconEl.innerHTML = getSvgIcon("alert", 14);
     textEl.innerText = t("live_count_zero");
@@ -1323,6 +1426,8 @@ function openSearchModal(searchData = null) {
     if (silentInitEl) silentInitEl.checked = searchData.silent_initial_scan !== undefined ? Boolean(searchData.silent_initial_scan) : true;
     const priceDropEl = document.getElementById("s-notify-price-drop");
     if (priceDropEl) priceDropEl.checked = searchData.notify_price_drop !== undefined ? Boolean(searchData.notify_price_drop) : true;
+    const excludeWantedEl = document.getElementById("s-exclude-wanted");
+    if (excludeWantedEl) excludeWantedEl.checked = searchData.exclude_wanted !== undefined ? Boolean(searchData.exclude_wanted) : true;
   } else {
     document.getElementById("search-modal-title").innerText = t("modal_search_new_title");
     document.getElementById("search-id-input").value = "";
@@ -1343,6 +1448,8 @@ function openSearchModal(searchData = null) {
     if (silentInitEl) silentInitEl.checked = true;
     const priceDropEl = document.getElementById("s-notify-price-drop");
     if (priceDropEl) priceDropEl.checked = true;
+    const excludeWantedEl = document.getElementById("s-exclude-wanted");
+    if (excludeWantedEl) excludeWantedEl.checked = true;
   }
 
   const exUrlsEl = document.getElementById("s-example-urls");
@@ -1354,6 +1461,8 @@ function openSearchModal(searchData = null) {
   renderTermsList();
   const termInput = document.getElementById("term-input");
   if (termInput) termInput.value = "";
+  const excludeInput = document.getElementById("exclude-term-input");
+  if (excludeInput) excludeInput.value = "";
   updateLiveCountPreview();
 
   openModal("modal-search");
@@ -1497,10 +1606,14 @@ async function confirmDeleteSearch(event, id) {
 async function handleSearchFormSubmit(e) {
   e.preventDefault();
 
-  // Falls der Nutzer im Begriff-Eingabefeld noch etwas stehen hat, automatisch hinzufügen
+  // Falls der Nutzer in den Begriff-Eingabefeldern noch etwas stehen hat, automatisch hinzufügen
   const termInput = document.getElementById("term-input");
   if (termInput && termInput.value.trim()) {
-    addTermFromInput();
+    addTermFromInput("include");
+  }
+  const excludeInput = document.getElementById("exclude-term-input");
+  if (excludeInput && excludeInput.value.trim()) {
+    addTermFromInput("exclude");
   }
 
   // Prüfen, ob mindestens ein Suchbegriff hinterlegt wurde
@@ -1539,7 +1652,8 @@ async function handleSearchFormSubmit(e) {
     platform: document.getElementById("s-platform") ? document.getElementById("s-platform").value : "both",
     max_pages: document.getElementById("s-max-pages") ? (parseInt(document.getElementById("s-max-pages").value) || 2) : 2,
     silent_initial_scan: document.getElementById("s-silent-initial") ? document.getElementById("s-silent-initial").checked : true,
-    notify_price_drop: document.getElementById("s-notify-price-drop") ? document.getElementById("s-notify-price-drop").checked : true
+    notify_price_drop: document.getElementById("s-notify-price-drop") ? document.getElementById("s-notify-price-drop").checked : true,
+    exclude_wanted: document.getElementById("s-exclude-wanted") ? document.getElementById("s-exclude-wanted").checked : true
   };
 
   try {

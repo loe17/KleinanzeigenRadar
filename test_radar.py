@@ -557,10 +557,10 @@ class TestKleinanzeigenRadar(unittest.TestCase):
 
     def test_updater_module(self):
         from app.config import VERSION
-        self.assertEqual(VERSION, "0.5.1")
+        self.assertEqual(VERSION, "0.5.2")
         update_info = check_for_github_update()
         self.assertIn("current_version", update_info)
-        self.assertEqual(update_info["current_version"], "0.5.1")
+        self.assertEqual(update_info["current_version"], "0.5.2")
 
     def test_multi_pipe_or_syntax(self):
         search = {
@@ -1122,6 +1122,46 @@ class TestKleinanzeigenRadar(unittest.TestCase):
         finally:
             save_settings(old_settings)
 
+        delete_search(s_id)
+
+    def test_unlimited_or_combinations_and_exclude_wanted(self):
+        from app.scraper import _build_query_combinations, build_search_url_for_query
+
+        # 1. Unlimitierte ODER-Kombinationen (9 Modelle -> alle 9 Queries erzeugt)
+        nine_models = "Creality K2 Plus | Creality K2 Pro | Bambu H2D | Bambu H2S | Bambu H2C | CORE One L | Qidi Max4 | Qidi Max 4 | Kobra S1 Max"
+        combos = _build_query_combinations([nine_models])
+        self.assertEqual(len(combos), 9)
+        self.assertIn("Kobra S1 Max", combos)
+        self.assertIn("Qidi Max 4", combos)
+
+        # 2. exclude_wanted in Kleinanzeigen-URL
+        url_no_wanted = build_search_url_for_query("K2 Plus", exclude_wanted=True)
+        self.assertIn("anzeige:angebote", url_no_wanted)
+        url_with_wanted = build_search_url_for_query("K2 Plus", exclude_wanted=False)
+        self.assertNotIn("anzeige:angebote", url_with_wanted)
+
+        # 3. exclude_wanted im lokalen Keyword-Filter
+        crit_excl = {"terms": [{"text": "K2 Plus", "type": "include"}], "exclude_wanted": True, "search_in_description": True}
+        ok1, reason1 = matches_keywords(crit_excl, "Suche Creality K2 Plus", "Zahle gut", "")
+        self.assertFalse(ok1)
+        self.assertIn("Gesuch", reason1)
+
+        ok2, _ = matches_keywords(crit_excl, "Creality K2 Plus", "Wir suchen diesen Drucker für unser Büro", "")
+        self.assertFalse(ok2)
+
+        ok3, _ = matches_keywords(crit_excl, "Creality K2 Plus Combo", "Top Zustand, wenig genutzt", "")
+        self.assertTrue(ok3)
+
+        # Mit exclude_wanted=False wird "Suche" zugelassen
+        crit_allow = {"terms": [{"text": "K2 Plus", "type": "include"}], "exclude_wanted": False, "search_in_description": True}
+        ok4, _ = matches_keywords(crit_allow, "Suche Creality K2 Plus", "", "")
+        self.assertTrue(ok4)
+
+        # 4. DB Persistenz von exclude_wanted
+        s_id = create_search({"name": "Wanted Test", "query": "K2 Plus", "exclude_wanted": True})
+        self.assertEqual(get_search(s_id)["exclude_wanted"], 1)
+        update_search(s_id, {"name": "Wanted Test", "query": "K2 Plus", "exclude_wanted": False})
+        self.assertEqual(get_search(s_id)["exclude_wanted"], 0)
         delete_search(s_id)
 
 if __name__ == "__main__":

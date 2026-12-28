@@ -48,7 +48,8 @@ def init_db():
         platform TEXT DEFAULT 'both',
         max_pages INTEGER DEFAULT 2,
         silent_initial_scan INTEGER DEFAULT 1,
-        notify_price_drop INTEGER DEFAULT 1
+        notify_price_drop INTEGER DEFAULT 1,
+        exclude_wanted INTEGER DEFAULT 1
     );
     """)
 
@@ -65,6 +66,8 @@ def init_db():
         cursor.execute("ALTER TABLE searches ADD COLUMN silent_initial_scan INTEGER DEFAULT 1")
     if "notify_price_drop" not in columns:
         cursor.execute("ALTER TABLE searches ADD COLUMN notify_price_drop INTEGER DEFAULT 1")
+    if "exclude_wanted" not in columns:
+        cursor.execute("ALTER TABLE searches ADD COLUMN exclude_wanted INTEGER DEFAULT 1")
 
     # Tabelle für gefundene Inserate (UNIQUE pro Suchauftrag + Inserat-ID)
     cursor.execute("""
@@ -398,8 +401,8 @@ def create_search(data: Dict[str, Any]) -> int:
         ocr_images, min_price, max_price, postal_code, radius,
         shipping_type, notify_telegram, notify_email, is_active,
         interval_minutes, created_at, platform, max_pages,
-        silent_initial_scan, notify_price_drop
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        silent_initial_scan, notify_price_drop, exclude_wanted
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         data.get("name"),
         query_val,
@@ -421,7 +424,8 @@ def create_search(data: Dict[str, Any]) -> int:
         data.get("platform", "both"),
         max(1, min(10, int(data.get("max_pages") or 2))),
         1 if data.get("silent_initial_scan", True) else 0,
-        1 if data.get("notify_price_drop", True) else 0
+        1 if data.get("notify_price_drop", True) else 0,
+        1 if data.get("exclude_wanted", True) else 0
     ))
     search_id = cursor.lastrowid
     conn.commit()
@@ -477,7 +481,8 @@ def update_search(search_id: int, data: Dict[str, Any]):
         platform = ?,
         max_pages = ?,
         silent_initial_scan = ?,
-        notify_price_drop = ?
+        notify_price_drop = ?,
+        exclude_wanted = ?
     WHERE id = ?
     """, (
         data.get("name"),
@@ -500,6 +505,7 @@ def update_search(search_id: int, data: Dict[str, Any]):
         max(1, min(10, int(data.get("max_pages") or 2))),
         1 if data.get("silent_initial_scan", True) else 0,
         1 if data.get("notify_price_drop", True) else 0,
+        1 if data.get("exclude_wanted", True) else 0,
         search_id
     ))
     conn.commit()

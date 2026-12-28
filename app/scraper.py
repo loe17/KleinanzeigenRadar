@@ -44,10 +44,15 @@ def build_search_url_for_query(
     max_price: Optional[float] = None,
     postal_code: str = "",
     radius: int = 0,
-    page: int = 1
+    page: int = 1,
+    exclude_wanted: bool = False
 ) -> str:
     """Baut eine moderne SEO-URL für Kleinanzeigen basierend auf Parametern."""
     parts = []
+
+    # Gesuche serverseitig ausschließen (nur echte Angebote abrufen)
+    if exclude_wanted:
+        parts.append("anzeige:angebote")
 
     # Preis-Pfad
     has_min = min_price is not None and str(min_price).strip() != ""
@@ -93,7 +98,8 @@ def build_search_url(search: Dict[str, Any]) -> str:
         min_price=search.get("min_price"),
         max_price=search.get("max_price"),
         postal_code=search.get("postal_code", ""),
-        radius=search.get("radius", 0)
+        radius=search.get("radius", 0),
+        exclude_wanted=bool(search.get("exclude_wanted", False))
     )
 
 def fetch_live_result_count(
@@ -107,7 +113,7 @@ def fetch_live_result_count(
     if "|" in query:
         alts = [a.strip() for a in query.split("|") if a.strip()]
         total = 0
-        for alt in alts[:3]:
+        for alt in alts:
             total += fetch_live_result_count(
                 query=alt,
                 min_price=min_price,
@@ -149,8 +155,8 @@ def fetch_live_result_count(
         return 0
 
 
-def _build_query_combinations(include_terms: List[str], max_combos: int = 4) -> List[str]:
-    """Erzeugt bereinigte Suchanfragen aus Include-Begriffen (kombiniert alle per UND, splittet bei |)."""
+def _build_query_combinations(include_terms: List[str], max_combos: Optional[int] = None) -> List[str]:
+    """Erzeugt bereinigte Suchanfragen aus Include-Begriffen (kombiniert alle per UND, splittet bei |, unlimitiert)."""
     if not include_terms:
         return [""]
     term_options = []
@@ -171,7 +177,7 @@ def _build_query_combinations(include_terms: List[str], max_combos: int = 4) -> 
         if q and q not in seen_queries:
             seen_queries.add(q)
             search_queries.append(q)
-        if len(search_queries) >= max_combos:
+        if max_combos is not None and len(search_queries) >= max_combos:
             break
     return search_queries or [""]
 
@@ -183,7 +189,8 @@ def fetch_live_preview_stats(
     postal_code: str = "",
     radius: int = 0,
     search_in_description: bool = True,
-    case_sensitive: bool = False
+    case_sensitive: bool = False,
+    exclude_wanted: bool = False
 ) -> Dict[str, Any]:
     """
     Prüft die erste Ergebnisseite auf Kleinanzeigen und wendet striktes UND + Ausschlussbegriffe
@@ -191,9 +198,9 @@ def fetch_live_preview_stats(
     """
     include_terms = [t["text"].strip() for t in (terms or []) if t.get("type", "include") == "include" and t.get("text", "").strip()]
     if not include_terms:
-        return {"count": 0, "page_total": 0, "page_matched": 0, "estimated_strict": 0}
+        return {"count": 0, "page_total": 0, "page_matched": 0, "estimated_strict": 0, "query_count": 0}
 
-    queries = _build_query_combinations(include_terms, max_combos=3)
+    queries = _build_query_combinations(include_terms, max_combos=None)
     session = requests.Session()
     session.headers.update(DEFAULT_HEADERS)
 
@@ -207,7 +214,8 @@ def fetch_live_preview_stats(
             max_price=max_price,
             postal_code=postal_code or "",
             radius=radius or 0,
-            page=1
+            page=1,
+            exclude_wanted=exclude_wanted
         )
         try:
             resp = session.get(url, headers=DEFAULT_HEADERS, timeout=8)
@@ -231,7 +239,8 @@ def fetch_live_preview_stats(
     search_criteria = {
         "terms": terms,
         "case_sensitive": case_sensitive,
-        "search_in_description": search_in_description
+        "search_in_description": search_in_description,
+        "exclude_wanted": exclude_wanted
     }
 
     page_matched = 0
@@ -269,7 +278,8 @@ def fetch_live_preview_stats(
         "platform_count": platform_total,
         "page_total": page_total,
         "page_matched": page_matched,
-        "estimated_strict": estimated_strict
+        "estimated_strict": estimated_strict,
+        "query_count": len(queries)
     }
 
 def parse_price(price_str: str) -> Optional[float]:
@@ -750,6 +760,12 @@ def matches_keywords(
             else:
                 include_words.append(kw)
 
+    # Gesuche / "Suche"-Anzeigen ausschließen (falls Option aktiv)
+    if search_criteria.get("exclude_wanted"):
+        wanted_rx = re.compile(r"\b(?:suche|suchen|gesuch|gesucht)\b", re.IGNORECASE)
+        if wanted_rx.search(title_str) or (search_in_desc and wanted_rx.search(desc_str)):
+            return False, "Ausgeschlossen: Gesuch / 'Suche'-Anzeige"
+
     # Ausschlussprüfung: Wenn irgendein Ausschlussbegriff vorkommt -> sofort verwerfen
     for word in exclude_words:
         rx = compile_keyword_pattern(word, case_sensitive)
@@ -929,39 +945,12 @@ def scrape_search(
     if not include_terms and search.get("query"):
         include_terms = [search["query"].strip()]
 
-    search_queries = []
-    if include_terms:
-        # Für die Kleinanzeigen-Such-URL bereinigen wir Wildcards (*, ?), damit Kleinanzeigen
-        # sauber nach dem Kernbegriff sucht. Bei ODER (|) erzeugen wir gezielte Alternativ-Abfragen.
-        term_options = []
-        for it in include_terms:
-            if "|" in it:
-                alts = [re.sub(r"[*?\"']+", "", a).strip() for a in it.split("|")]
-                alts = [a for a in alts if a]
-                term_options.append(alts if alts else [""])
-            else:
-                cleaned = re.sub(r"[*?\"']+", "", it).strip()
-                term_options.append([cleaned] if cleaned else [""])
-
-        import itertools
-        all_combos = list(itertools.product(*term_options))
-        seen_queries = set()
-        for combo in all_combos:
-            q = " ".join(part for part in combo if part).strip()
-            if q and q not in seen_queries:
-                seen_queries.add(q)
-                search_queries.append(q)
-            if len(search_queries) >= 4:
-                break
-
-        if not search_queries:
-            search_queries = [""]
-    else:
-        search_queries = [""]
+    search_queries = _build_query_combinations(include_terms, max_combos=None)
 
     all_matched = {}
     total_queries = len(search_queries)
     platform_mode = (search.get("platform") or "both").lower()
+    exclude_wanted = bool(search.get("exclude_wanted", False))
     max_pages = max(1, min(10, int(search.get("max_pages") or 2)))
     http_session = requests.Session()
     http_session.headers.update(DEFAULT_HEADERS)
@@ -976,7 +965,8 @@ def scrape_search(
                     max_price=search.get("max_price"),
                     postal_code=search.get("postal_code", ""),
                     radius=search.get("radius", 0),
-                    page=page_num
+                    page=page_num,
+                    exclude_wanted=exclude_wanted
                 )
                 logger.info(f"Suche '{search.get('name')}' - Abruf Begriff '{query_term}' (Seite {page_num}): {url}")
                 if on_progress:
@@ -1120,7 +1110,7 @@ def scrape_search(
                         logger.warning(f"Fehler in on_ad_found Callback: {e_cb}")
 
             if len(search_queries) > 1:
-                time.sleep(random.uniform(0.6, 1.2))
+                time.sleep(random.uniform(0.35, 0.75))
 
     # Facebook Marketplace Suche
     if platform_mode in ("facebook", "both"):
@@ -1303,7 +1293,7 @@ def analyze_example_ads(
                             "source": provider,
                             "analyzed_count": len(fetched_ads),
                             "name": parsed.get("name") or fetched_ads[0].get("title", "Neuer Suchauftrag")[:50],
-                            "terms": parsed["terms"][:8],
+                            "terms": parsed["terms"],
                             "min_price": parsed.get("min_price", min_price),
                             "max_price": parsed.get("max_price", max_price),
                             "shipping_type": shipping_type,
