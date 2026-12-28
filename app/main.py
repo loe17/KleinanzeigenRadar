@@ -28,15 +28,33 @@ from app.database import (
     clear_results,
     get_result_by_id,
     update_result_details,
+    update_result_rich_details,
     update_result_notes,
     update_result_deal_score,
     update_result_safety_score,
     update_result_negotiation,
     recheck_existing_results_for_search,
     mark_result_offline,
-    mark_result_online
+    mark_result_online,
+    get_chat_messages,
+    add_chat_message,
+    update_chat_message_status,
+    update_result_autopilot,
+    set_result_conversation_id
 )
-from app.scraper import fetch_live_result_count, fetch_ad_details_extended, check_ad_online_status, DEFAULT_HEADERS
+from app.scraper import (
+    fetch_live_result_count,
+    fetch_live_preview_stats,
+    fetch_ad_details_extended,
+    check_ad_online_status,
+    analyze_example_ads,
+    DEFAULT_HEADERS
+)
+from app.chat_sync import (
+    send_kleinanzeigen_message,
+    sync_kleinanzeigen_chat,
+    run_autopilot_for_result
+)
 from app.watcher import watcher_service
 from app.notifier import test_telegram_connection, test_email_connection
 from app.updater import check_for_github_update, perform_update, schedule_restart
@@ -108,6 +126,31 @@ class NegotiationStepRequest(BaseModel):
     stop_condition: Optional[str] = ""
     seller_message: Optional[str] = ""
 
+class PreviewStatsRequest(BaseModel):
+    terms: List[SearchTerm] = []
+    min_price: Optional[float] = None
+    max_price: Optional[float] = None
+    postal_code: Optional[str] = ""
+    radius: Optional[int] = 0
+    search_in_description: Optional[bool] = True
+    case_sensitive: Optional[bool] = False
+
+class AnalyzeExamplesRequest(BaseModel):
+    urls: List[str] = []
+
+class ChatSendRequest(BaseModel):
+    text: str
+    message_id: Optional[int] = None
+    local_only: Optional[bool] = False
+
+class AutopilotUpdateRequest(BaseModel):
+    enabled: bool = False
+    require_confirm: bool = True
+    max_messages: int = 5
+    target_price: Optional[float] = None
+    style: Optional[str] = None
+    stop_condition: Optional[str] = None
+
 # --- HTML Web-Oberfläche ---
 
 @app.get("/", response_class=HTMLResponse)
@@ -159,6 +202,23 @@ def api_preview_count(
         radius=radius or 0
     )
     return {"count": count}
+
+@app.post("/api/searches/preview-stats")
+def api_preview_stats(data: PreviewStatsRequest):
+    return fetch_live_preview_stats(
+        terms=[t.model_dump() for t in data.terms],
+        min_price=data.min_price,
+        max_price=data.max_price,
+        postal_code=data.postal_code or "",
+        radius=data.radius or 0,
+        search_in_description=bool(data.search_in_description),
+        case_sensitive=bool(data.case_sensitive)
+    )
+
+@app.post("/api/searches/analyze-examples")
+def api_analyze_examples(data: AnalyzeExamplesRequest):
+    settings = get_settings()
+    return analyze_example_ads(data.urls, ai_settings=settings)
 
 @app.post("/api/searches")
 async def api_create_search(data: SearchCreateUpdate, bg: BackgroundTasks):
@@ -279,8 +339,9 @@ def api_get_result_details(result_id: int):
 
     desc = res.get("description") or ""
     images = res.get("images") or []
-    # Falls Beschreibung/Bilder unvollständig sind, von Kleinanzeigen nachladen & Online-Status prüfen
-    if (len(desc) < 80 or len(images) <= 1) and res.get("url") and res.get("platform") != "facebook":
+    has_rich = bool(res.get("seller") or res.get("details") or res.get("categories"))
+    # Falls Beschreibung, Bilder oder erweiterte Metadaten fehlen, von Kleinanzeigen nachladen & Online-Status prüfen
+    if (len(desc) < 80 or len(images) <= 1 or not has_rich) and res.get("url") and res.get("platform") != "facebook":
         try:
             det = fetch_ad_details_extended(res["url"], DEFAULT_HEADERS)
             if det["is_online"] is False:
@@ -293,17 +354,30 @@ def api_get_result_details(result_id: int):
 
             full_desc = det.get("description") or ""
             new_images = det.get("images") or []
-            updated = False
-            if full_desc and len(full_desc) > len(desc):
-                desc = full_desc
-                updated = True
-            if new_images and len(new_images) > len(images):
-                images = new_images
-                updated = True
-            if updated:
-                update_result_details(result_id, desc, images)
-                res["description"] = desc
-                res["images"] = images
+            desc_to_save = full_desc if (full_desc and len(full_desc) > len(desc)) else desc
+            imgs_to_save = new_images if (new_images and len(new_images) > len(images)) else images
+
+            update_result_rich_details(
+                result_id=result_id,
+                description=desc_to_save,
+                images=imgs_to_save,
+                categories=det.get("categories") or res.get("categories") or [],
+                details=det.get("details") or res.get("details") or {},
+                features=det.get("features") or res.get("features") or [],
+                seller=det.get("seller") or res.get("seller") or {},
+                views_count=det.get("views_count") or res.get("views_count") or "",
+                negotiable=det.get("negotiable") if det.get("price_text") else res.get("negotiable", False)
+            )
+            desc = desc_to_save
+            images = imgs_to_save
+            res["description"] = desc
+            res["images"] = images
+            res["categories"] = det.get("categories") or res.get("categories") or []
+            res["details"] = det.get("details") or res.get("details") or {}
+            res["features"] = det.get("features") or res.get("features") or []
+            res["seller"] = det.get("seller") or res.get("seller") or {}
+            res["views_count"] = det.get("views_count") or res.get("views_count") or ""
+            res["negotiable"] = det.get("negotiable") if det.get("price_text") else res.get("negotiable", False)
         except Exception as e:
             logger.warning(f"Konnte Details für Inserat {result_id} nicht nachladen: {e}")
     elif res.get("url") and res.get("is_online") and res.get("platform") != "facebook":
@@ -354,7 +428,8 @@ def api_get_result_details(result_id: int):
                     title=res["title"],
                     price=res.get("price_num"),
                     description=desc,
-                    platform=res.get("platform", "kleinanzeigen")
+                    platform=res.get("platform", "kleinanzeigen"),
+                    seller_data=res.get("seller")
                 )
                 update_result_safety_score(result_id, ss)
                 res["safety_score"] = ss
@@ -460,6 +535,115 @@ def api_step_negotiation(result_id: int, data: NegotiationStepRequest):
     update_result_negotiation(result_id, neg_updated)
     return neg_updated
 
+# --- API: Verkäufer-Chat, Sync & KI-Autopilot ---
+
+@app.get("/api/results/{result_id}/chat")
+def api_get_chat(result_id: int):
+    res = get_result_by_id(result_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
+    settings = get_settings()
+    return {
+        "result_id": result_id,
+        "platform": res.get("platform", "kleinanzeigen"),
+        "conversation_id": res.get("kleinanzeigen_conversation_id", ""),
+        "autopilot_enabled": res.get("autopilot_enabled", False),
+        "autopilot_require_confirm": res.get("autopilot_require_confirm", True),
+        "autopilot_max_messages": res.get("autopilot_max_messages", 5),
+        "has_ka_cookie": bool((settings.get("kleinanzeigen_session_cookie") or "").strip()),
+        "negotiation": res.get("negotiation") or {},
+        "messages": get_chat_messages(result_id)
+    }
+
+@app.post("/api/results/{result_id}/chat/send")
+def api_send_chat_message(result_id: int, data: ChatSendRequest):
+    res = get_result_by_id(result_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
+    text = (data.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Nachricht darf nicht leer sein")
+
+    platform = res.get("platform", "kleinanzeigen")
+    settings = get_settings()
+    ka_cookie = (settings.get("kleinanzeigen_session_cookie") or "").strip()
+
+    if platform == "kleinanzeigen" and not data.local_only:
+        send_res = send_kleinanzeigen_message(
+            ad_url=res.get("url", ""),
+            kleinanzeigen_id=res.get("kleinanzeigen_id", ""),
+            message_text=text,
+            session_cookie=ka_cookie,
+            conversation_id=res.get("kleinanzeigen_conversation_id", "")
+        )
+        if not send_res.get("success"):
+            return {
+                "success": False,
+                "error": send_res.get("error", "Senden fehlgeschlagen"),
+                "requires_cookie": send_res.get("requires_cookie", False),
+                "session_expired": send_res.get("session_expired", False),
+                "messages": get_chat_messages(result_id)
+            }
+        if send_res.get("conversation_id"):
+            set_result_conversation_id(result_id, send_res["conversation_id"])
+        if data.message_id:
+            update_chat_message_status(data.message_id, "sent", send_res.get("external_message_id", ""))
+            # Markiere Entwurf als gesendete eigene Nachricht
+            from app.database import get_db
+            conn = get_db()
+            conn.execute("UPDATE chat_messages SET sender = 'me', text = ? WHERE id = ?", (text, data.message_id))
+            conn.commit()
+            conn.close()
+        else:
+            add_chat_message(result_id, "me", text, sent_status="sent", external_message_id=send_res.get("external_message_id", ""))
+        return {"success": True, "messages": get_chat_messages(result_id)}
+
+    # Lokaler Modus (Facebook Copy-Modus oder explizit local_only)
+    if data.message_id:
+        update_chat_message_status(data.message_id, "sent")
+    else:
+        add_chat_message(result_id, "me", text, sent_status="sent")
+    return {"success": True, "local_only": True, "messages": get_chat_messages(result_id)}
+
+@app.post("/api/results/{result_id}/chat/sync")
+def api_sync_chat(result_id: int):
+    res = get_result_by_id(result_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
+    settings = get_settings()
+    ka_cookie = (settings.get("kleinanzeigen_session_cookie") or "").strip()
+    sync_res = sync_kleinanzeigen_chat(res, ka_cookie)
+    autopilot_result = None
+    if sync_res.get("success") and sync_res.get("new_seller_messages") and res.get("autopilot_enabled"):
+        autopilot_result = run_autopilot_for_result(result_id, sync_res["new_seller_messages"][-1], ai_settings=settings)
+    return {
+        **sync_res,
+        "autopilot": autopilot_result,
+        "messages": get_chat_messages(result_id)
+    }
+
+@app.post("/api/results/{result_id}/chat/autopilot")
+def api_update_autopilot(result_id: int, data: AutopilotUpdateRequest):
+    res = get_result_by_id(result_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Inserat nicht gefunden")
+    update_result_autopilot(
+        result_id=result_id,
+        enabled=data.enabled,
+        require_confirm=data.require_confirm,
+        max_messages=data.max_messages
+    )
+    if data.target_price is not None or data.style is not None or data.stop_condition is not None:
+        neg = res.get("negotiation") or {}
+        if data.target_price is not None:
+            neg["target_price"] = data.target_price
+        if data.style is not None:
+            neg["style"] = data.style
+        if data.stop_condition is not None:
+            neg["stop_condition"] = data.stop_condition
+        update_result_negotiation(result_id, neg)
+    return {"success": True}
+
 # --- API: Einstellungen ---
 
 SECRET_SETTING_KEYS = (
@@ -467,6 +651,7 @@ SECRET_SETTING_KEYS = (
     "ai_api_key",
     "telegram_bot_token",
     "facebook_session_cookie",
+    "kleinanzeigen_session_cookie",
 )
 
 @app.get("/api/settings")

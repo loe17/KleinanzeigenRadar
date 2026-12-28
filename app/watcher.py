@@ -93,11 +93,21 @@ class SearchWatcher:
     def _run_loop(self):
         # Kurze Startverzögerung beim Booten
         time.sleep(3)
+        cycle = 0
         while not self._stop_event.is_set():
+            cycle += 1
             try:
                 self._check_due_searches()
             except Exception as e:
                 logger.error(f"Unerwarteter Fehler im Wächter-Zyklus: {e}")
+
+            # Alle 2 Minuten aktive Kleinanzeigen-Chats synchronisieren (falls Cookie konfiguriert)
+            if cycle % 2 == 0:
+                try:
+                    from app.chat_sync import sync_all_active_chats
+                    sync_all_active_chats()
+                except Exception as e_chat:
+                    logger.debug(f"Fehler beim Hintergrund-Chat-Sync: {e_chat}")
 
             # Jede Minute prüfen, ob ein Suchauftrag fällig ist
             self._stop_event.wait(60)

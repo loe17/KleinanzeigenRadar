@@ -557,10 +557,10 @@ class TestKleinanzeigenRadar(unittest.TestCase):
 
     def test_updater_module(self):
         from app.config import VERSION
-        self.assertEqual(VERSION, "0.5.0")
+        self.assertEqual(VERSION, "0.5.1")
         update_info = check_for_github_update()
         self.assertIn("current_version", update_info)
-        self.assertEqual(update_info["current_version"], "0.5.0")
+        self.assertEqual(update_info["current_version"], "0.5.1")
 
     def test_multi_pipe_or_syntax(self):
         search = {
@@ -925,6 +925,204 @@ class TestKleinanzeigenRadar(unittest.TestCase):
         self.assertEqual(normalize_negotiation_style("friendly"), "freundlich")
         self.assertEqual(normalize_negotiation_style("sachlich"), "sachlich")
         self.assertEqual(normalize_negotiation_style("unknown"), "freundlich")
+
+    def test_deactivated_search_hidden_in_all_and_manual_radius(self):
+        s_inactive = create_search({
+            "name": "Inaktive Suche",
+            "query": "Auto",
+            "postal_code": "10115",
+            "radius": 367,
+            "is_active": False
+        })
+        s_obj = get_search(s_inactive)
+        self.assertEqual(s_obj["radius"], 367)
+        self.assertIn("10115/umkreis:367", build_search_url(s_obj))
+
+        ad_id = f"inact_{int(time.time()*1000)}"
+        r_id = save_result({
+            "search_id": s_inactive,
+            "kleinanzeigen_id": ad_id,
+            "title": "Auto aus deaktivierter Suche",
+            "price": "500 €",
+            "price_num": 500.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/test/{ad_id}"
+        })
+        self.assertIsNotNone(r_id)
+
+        # Darf in globalem "Alle Treffer" und "Neu" NICHT erscheinen
+        global_all_ids = [r["id"] for r in get_results(status="all", limit=500)]
+        global_new_ids = [r["id"] for r in get_results(status="new", limit=500)]
+        self.assertNotIn(r_id, global_all_ids)
+        self.assertNotIn(r_id, global_new_ids)
+
+        # Bei gezielter Auswahl des deaktivierten Suchauftrags aber sichtbar
+        direct_ids = [r["id"] for r in get_results(search_id=s_inactive, status="all")]
+        self.assertIn(r_id, direct_ids)
+
+        delete_search(s_inactive)
+
+    def test_rich_ad_extraction_and_seller_scam_radar(self):
+        from bs4 import BeautifulSoup
+        from datetime import datetime
+        from app.scraper import _extract_ad_rich_fields
+        from app.ai_engine import evaluate_safety_risk
+
+        today_str = datetime.now().strftime("%d.%m.%Y")
+        html = f"""
+        <html><body>
+          <a class="breadcrump-link">Kleinanzeigen</a>
+          <a class="breadcrump-link">Elektronik</a>
+          <a class="breadcrump-link">Notebooks</a>
+          <h1 id="viewad-title">Lenovo ThinkPad T480</h1>
+          <h2 id="viewad-price">280 € VB</h2>
+          <span id="viewad-locality">10115 Berlin</span>
+          <span class="boxedarticle--details--shipping">Versand möglich</span>
+          <div id="viewad-details">
+            <li class="addetailslist--detail">Marke<span class="addetailslist--detail--value">Lenovo</span></li>
+            <li class="addetailslist--detail">Zustand<span class="addetailslist--detail--value">Sehr Gut</span></li>
+          </div>
+          <div id="viewad-configuration">
+            <span class="checktag">16 GB RAM</span>
+            <span class="checktag">SSD</span>
+          </div>
+          <div id="viewad-profile-box">
+            <div class="userprofile-vip"><a href="/s-bestandsliste.html?userId=987654">Max M.</a></div>
+            <span>Privater Nutzer</span>
+            <span>Aktiv seit {today_str}</span>
+            <span class="userbadges-profile-badge">TOP Zufriedenheit</span>
+          </div>
+          <span id="viewad-cntr-num">142</span>
+        </body></html>
+        """
+        soup = BeautifulSoup(html, "html.parser")
+        rich = _extract_ad_rich_fields(soup, "https://www.kleinanzeigen.de/s-anzeige/thinkpad/123456-278-3352")
+        self.assertEqual(rich["title"], "Lenovo ThinkPad T480")
+        self.assertTrue(rich["negotiable"])
+        self.assertEqual(rich["postal_code"], "10115")
+        self.assertTrue(rich["shipping_possible"])
+        self.assertEqual(rich["categories"], ["Elektronik", "Notebooks"])
+        self.assertEqual(rich["details"]["Marke"], "Lenovo")
+        self.assertEqual(rich["details"]["Zustand"], "Sehr Gut")
+        self.assertIn("16 GB RAM", rich["features"])
+        self.assertEqual(rich["seller"]["name"], "Max M.")
+        self.assertEqual(rich["seller"]["user_id"], "987654")
+        self.assertEqual(rich["seller"]["since"], today_str)
+        self.assertEqual(rich["views_count"], "142")
+
+        # Neues Konto heute erstellt -> Scam-Radar erkennt Risiko-Flag
+        safety = evaluate_safety_risk(
+            title="Lenovo ThinkPad T480",
+            price=280.0,
+            description="Guter Zustand",
+            seller_data=rich["seller"]
+        )
+        self.assertTrue(any("Sehr neues Verkäuferkonto" in f for f in safety["flags"]))
+
+    def test_strict_and_live_preview_and_example_analyzer(self):
+        from unittest.mock import patch, MagicMock
+        from app.scraper import fetch_live_preview_stats, analyze_example_ads
+
+        # 1. Strict UND preview: 3 Inserate auf Seite 1, nur 1 enthält Auto UND Sitz
+        srp_html = """
+        <html><body>
+          <div id="srp-breadcrumb-summary">1 - 3 von 30 Ergebnissen</div>
+          <article data-adid="1" data-href="/s-anzeige/a/1"><h3>Auto Ersatzteil Spiegel</h3><p>100 €</p><p class="aditem-main--middle--description">Spiegel rechts</p></article>
+          <article data-adid="2" data-href="/s-anzeige/b/2"><h3>Büro Sitz schwarz</h3><p>80 €</p><p class="aditem-main--middle--description">Drehstuhl</p></article>
+          <article data-adid="3" data-href="/s-anzeige/c/3"><h3>Auto Sitz Leder vorne</h3><p>120 €</p><p class="aditem-main--middle--description">Guter Zustand</p></article>
+        </body></html>
+        """
+        with patch("requests.Session.get", return_value=MagicMock(status_code=200, text=srp_html)):
+            stats = fetch_live_preview_stats(
+                terms=[{"text": "Auto", "type": "include"}, {"text": "Sitz", "type": "include"}]
+            )
+        self.assertEqual(stats["page_total"], 3)
+        self.assertEqual(stats["page_matched"], 1)
+        self.assertLess(stats["estimated_strict"], 30)
+
+        # 2. Example ad analyzer (2 Beispielanzeigen -> gemeinsame Begriffe + Preisrahmen)
+        ad1 = {
+            "title": "Lenovo ThinkPad T480 i5 16GB",
+            "price_text": "200 €",
+            "price_num": 200.0,
+            "description": "Guter Zustand",
+            "categories": ["Elektronik", "Notebooks"],
+            "details": {"Marke": "Lenovo"},
+            "shipping_possible": True
+        }
+        ad2 = {
+            "title": "Lenovo ThinkPad T480 i7 16GB SSD",
+            "price_text": "260 €",
+            "price_num": 260.0,
+            "description": "Top Laptop",
+            "categories": ["Elektronik", "Notebooks"],
+            "details": {"Marke": "Lenovo"},
+            "shipping_possible": True
+        }
+        with patch("app.scraper.fetch_ad_details_extended", side_effect=[ad1, ad2]):
+            res = analyze_example_ads([
+                "https://www.kleinanzeigen.de/s-anzeige/ex1/111",
+                "https://www.kleinanzeigen.de/s-anzeige/ex2/222"
+            ])
+        self.assertTrue(res["success"])
+        self.assertEqual(res["analyzed_count"], 2)
+        inc_texts = [t["text"].lower() for t in res["terms"] if t["type"] == "include"]
+        self.assertIn("lenovo", inc_texts)
+        self.assertIn("thinkpad", inc_texts)
+        self.assertIn("t480", inc_texts)
+        self.assertIsNotNone(res["min_price"])
+        self.assertIsNotNone(res["max_price"])
+        self.assertLess(res["min_price"], 200)
+        self.assertGreater(res["max_price"], 260)
+
+    def test_chat_messages_autopilot_and_ka_cookie_masking(self):
+        from app.database import (
+            add_chat_message,
+            get_chat_messages,
+            update_result_autopilot
+        )
+        from app.chat_sync import send_kleinanzeigen_message, run_autopilot_for_result
+        from app.main import api_get_settings, api_save_settings
+
+        # 1. Cookie fehlt -> sauberer Hinweis
+        no_cookie = send_kleinanzeigen_message("https://www.kleinanzeigen.de/s-anzeige/x/1", "1", "Hallo", "")
+        self.assertFalse(no_cookie["success"])
+        self.assertTrue(no_cookie.get("requires_cookie"))
+
+        # 2. Chat + KI-Autopilot im Entwurfs-Modus (require_confirm=True)
+        s_id = create_search({"name": "Chat Test", "query": "Laptop"})
+        ad_key = f"chat_{int(time.time()*1000)}"
+        r_id = save_result({
+            "search_id": s_id,
+            "kleinanzeigen_id": ad_key,
+            "title": "Dell XPS 13",
+            "price": "300 €",
+            "price_num": 300.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/x/{ad_key}"
+        })
+        add_chat_message(r_id, "seller", "Hallo, für 270 € können wir reden.", sent_status="synced", external_message_id="ext_1")
+        # Duplikat mit gleicher external_message_id wird ignoriert
+        dup = add_chat_message(r_id, "seller", "Hallo, für 270 € können wir reden.", sent_status="synced", external_message_id="ext_1")
+        self.assertIsNone(dup)
+
+        update_result_autopilot(r_id, enabled=True, require_confirm=True, max_messages=3)
+        ap = run_autopilot_for_result(r_id, "Hallo, für 270 € können wir reden.", ai_settings={"ai_provider": "heuristic"})
+        self.assertTrue(ap["triggered"])
+        self.assertEqual(ap["mode"], "draft")
+        msgs = get_chat_messages(r_id)
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[1]["sender"], "assistant_draft")
+
+        # 3. Kleinanzeigen Cookie Masking
+        old_settings = get_settings()
+        try:
+            api_save_settings({"kleinanzeigen_session_cookie": "JSESSIONID=secret123"})
+            pub = api_get_settings()
+            self.assertEqual(pub["kleinanzeigen_session_cookie"], "")
+            self.assertTrue(pub["kleinanzeigen_session_cookie_masked"])
+        finally:
+            save_settings(old_settings)
+
+        delete_search(s_id)
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,6 +129,26 @@ def init_db():
         cursor.execute("ALTER TABLE results ADD COLUMN last_seen_at TEXT DEFAULT ''")
     if "offline_detected_at" not in res_columns:
         cursor.execute("ALTER TABLE results ADD COLUMN offline_detected_at TEXT DEFAULT ''")
+    if "categories_json" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN categories_json TEXT DEFAULT '[]'")
+    if "details_json" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN details_json TEXT DEFAULT '{}'")
+    if "features_json" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN features_json TEXT DEFAULT '[]'")
+    if "seller_json" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN seller_json TEXT DEFAULT '{}'")
+    if "views_count" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN views_count TEXT DEFAULT ''")
+    if "negotiable" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN negotiable INTEGER DEFAULT 0")
+    if "autopilot_enabled" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN autopilot_enabled INTEGER DEFAULT 0")
+    if "autopilot_require_confirm" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN autopilot_require_confirm INTEGER DEFAULT 1")
+    if "autopilot_max_messages" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN autopilot_max_messages INTEGER DEFAULT 5")
+    if "kleinanzeigen_conversation_id" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN kleinanzeigen_conversation_id TEXT DEFAULT ''")
 
     # Migration: Globales UNIQUE auf kleinanzeigen_id -> UNIQUE(search_id, kleinanzeigen_id)
     table_sql_row = cursor.execute(
@@ -206,6 +226,21 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_platform ON results(platform)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_results_last_seen ON results(search_id, is_online, last_seen_at)")
 
+    # Tabelle für synchronisierte Chat-Nachrichten pro Inserat
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        result_id INTEGER NOT NULL,
+        external_message_id TEXT DEFAULT '',
+        sender TEXT NOT NULL, -- 'me', 'seller', 'assistant_draft'
+        text TEXT NOT NULL,
+        sent_status TEXT DEFAULT 'sent', -- 'sent', 'draft', 'failed', 'synced'
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (result_id) REFERENCES results(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_result ON chat_messages(result_id, id ASC)")
+
     # Tabelle für globale Einstellungen
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS settings (
@@ -233,7 +268,8 @@ def init_db():
         "ai_ollama_url": "http://localhost:11434",
         "ai_negotiation_style": "freundlich",
         "ai_custom_instructions": "",
-        "facebook_session_cookie": ""
+        "facebook_session_cookie": "",
+        "kleinanzeigen_session_cookie": ""
     }
 
     for k, v in defaults.items():
@@ -774,6 +810,156 @@ def update_result_details(result_id: int, description: str, images: List[str], o
     conn.commit()
     conn.close()
 
+
+def update_result_rich_details(
+    result_id: int,
+    description: Optional[str] = None,
+    images: Optional[List[str]] = None,
+    categories: Optional[List[str]] = None,
+    details: Optional[Dict[str, str]] = None,
+    features: Optional[List[str]] = None,
+    seller: Optional[Dict[str, Any]] = None,
+    views_count: Optional[str] = None,
+    negotiable: Optional[bool] = None
+):
+    """Aktualisiert erweiterte Inseratsdetails (Verkäufer, Attribute, Kategorien, Features, Aufrufe)."""
+    conn = get_db()
+    sets = []
+    params = []
+    if description is not None:
+        sets.append("description = ?")
+        params.append(description)
+    if images is not None:
+        sets.append("images_json = ?")
+        params.append(json.dumps(images, ensure_ascii=False))
+    if categories is not None:
+        sets.append("categories_json = ?")
+        params.append(json.dumps(categories, ensure_ascii=False))
+    if details is not None:
+        sets.append("details_json = ?")
+        params.append(json.dumps(details, ensure_ascii=False))
+    if features is not None:
+        sets.append("features_json = ?")
+        params.append(json.dumps(features, ensure_ascii=False))
+    if seller is not None:
+        sets.append("seller_json = ?")
+        params.append(json.dumps(seller, ensure_ascii=False))
+    if views_count is not None:
+        sets.append("views_count = ?")
+        params.append(str(views_count))
+    if negotiable is not None:
+        sets.append("negotiable = ?")
+        params.append(1 if negotiable else 0)
+    if sets:
+        params.append(result_id)
+        conn.execute(f"UPDATE results SET {', '.join(sets)} WHERE id = ?", params)
+        conn.commit()
+    conn.close()
+
+
+# --- Chat-Nachrichten & KI-Autopilot ---
+
+def get_chat_messages(result_id: int) -> List[Dict[str, Any]]:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM chat_messages WHERE result_id = ? ORDER BY id ASC",
+        (result_id,)
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def add_chat_message(
+    result_id: int,
+    sender: str,
+    text: str,
+    sent_status: str = "sent",
+    external_message_id: str = ""
+) -> Optional[int]:
+    """Speichert eine Chat-Nachricht (verhindert Duplikate anhand external_message_id)."""
+    conn = get_db()
+    cursor = conn.cursor()
+    if external_message_id:
+        dup = cursor.execute(
+            "SELECT id FROM chat_messages WHERE result_id = ? AND external_message_id = ?",
+            (result_id, external_message_id)
+        ).fetchone()
+        if dup:
+            conn.close()
+            return None
+    now_iso = datetime.now().isoformat()
+    cursor.execute("""
+        INSERT INTO chat_messages (result_id, external_message_id, sender, text, sent_status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (result_id, external_message_id or "", sender, text, sent_status, now_iso))
+    msg_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return msg_id
+
+
+def update_chat_message_status(message_id: int, sent_status: str, external_message_id: str = ""):
+    conn = get_db()
+    if external_message_id:
+        conn.execute(
+            "UPDATE chat_messages SET sent_status = ?, external_message_id = ? WHERE id = ?",
+            (sent_status, external_message_id, message_id)
+        )
+    else:
+        conn.execute("UPDATE chat_messages SET sent_status = ? WHERE id = ?", (sent_status, message_id))
+    conn.commit()
+    conn.close()
+
+
+def update_result_autopilot(
+    result_id: int,
+    enabled: bool,
+    require_confirm: bool = True,
+    max_messages: int = 5,
+    conversation_id: Optional[str] = None
+):
+    conn = get_db()
+    if conversation_id is not None:
+        conn.execute("""
+            UPDATE results
+            SET autopilot_enabled = ?, autopilot_require_confirm = ?, autopilot_max_messages = ?,
+                kleinanzeigen_conversation_id = ?
+            WHERE id = ?
+        """, (1 if enabled else 0, 1 if require_confirm else 0, max(1, min(20, int(max_messages or 5))), conversation_id, result_id))
+    else:
+        conn.execute("""
+            UPDATE results
+            SET autopilot_enabled = ?, autopilot_require_confirm = ?, autopilot_max_messages = ?
+            WHERE id = ?
+        """, (1 if enabled else 0, 1 if require_confirm else 0, max(1, min(20, int(max_messages or 5))), result_id))
+    conn.commit()
+    conn.close()
+
+
+def set_result_conversation_id(result_id: int, conversation_id: str):
+    conn = get_db()
+    conn.execute("UPDATE results SET kleinanzeigen_conversation_id = ? WHERE id = ?", (conversation_id or "", result_id))
+    conn.commit()
+    conn.close()
+
+
+def get_results_with_active_chat() -> List[Dict[str, Any]]:
+    """Liefert Inserate mit aktivem Chat-Verlauf oder aktiviertem KI-Autopilot für periodischen Sync."""
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT r.* FROM results r
+        WHERE r.platform = 'kleinanzeigen'
+          AND r.status != 'dismissed'
+          AND (
+              (r.kleinanzeigen_conversation_id IS NOT NULL AND r.kleinanzeigen_conversation_id != '')
+              OR r.autopilot_enabled = 1
+          )
+        ORDER BY r.id DESC
+        LIMIT 30
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
 def update_result_notes(result_id: int, notes: str):
     conn = get_db()
     conn.execute("UPDATE results SET notes = ? WHERE id = ?", (notes or "", result_id))
@@ -829,6 +1015,22 @@ def get_result_by_id(result_id: int) -> Optional[Dict[str, Any]]:
     d["platform"] = d.get("platform") or "kleinanzeigen"
     d["is_online"] = bool(d.get("is_online", 1))
     d["is_reserved"] = bool(d.get("is_reserved", 0))
+    d["negotiable"] = bool(d.get("negotiable", 0))
+    d["views_count"] = d.get("views_count") or ""
+    d["autopilot_enabled"] = bool(d.get("autopilot_enabled", 0))
+    d["autopilot_require_confirm"] = bool(d.get("autopilot_require_confirm", 1))
+    d["autopilot_max_messages"] = int(d.get("autopilot_max_messages") or 5)
+    d["kleinanzeigen_conversation_id"] = d.get("kleinanzeigen_conversation_id") or ""
+    for jkey, outkey, fallback in (
+        ("categories_json", "categories", []),
+        ("details_json", "details", {}),
+        ("features_json", "features", []),
+        ("seller_json", "seller", {}),
+    ):
+        try:
+            d[outkey] = json.loads(d.get(jkey) or json.dumps(fallback))
+        except Exception:
+            d[outkey] = fallback
     return d
 
 def get_results(
@@ -861,6 +1063,8 @@ def get_results(
         query += " AND r.status = 'dismissed'"
     elif status == "new":
         query += " AND r.status = 'new'"
+        if not search_id:
+            query += " AND (s.is_active = 1 OR s.id IS NULL)"
         if not include_offline:
             query += " AND r.is_online = 1"
     elif status == "starred":
@@ -872,8 +1076,11 @@ def get_results(
             query += " AND r.is_online = 1"
     else:
         # Standardansicht ('all' oder None): Ignorierte/archivierte ausblenden;
+        # in der Gesamtübersicht (ohne search_id) nur aktive Suchaufträge anzeigen;
         # Offline-Anzeigen nur behalten, wenn gemerkt (starred) oder mit Notiz versehen.
         query += " AND r.status != 'dismissed'"
+        if not search_id:
+            query += " AND (s.is_active = 1 OR s.id IS NULL)"
         if not include_offline:
             query += " AND (r.is_online = 1 OR r.status = 'starred' OR (r.notes IS NOT NULL AND TRIM(r.notes) != ''))"
 
@@ -972,6 +1179,12 @@ def get_results(
         d["platform"] = d.get("platform") or "kleinanzeigen"
         d["is_online"] = bool(d.get("is_online", 1))
         d["is_reserved"] = bool(d.get("is_reserved", 0))
+        d["negotiable"] = bool(d.get("negotiable", 0))
+        d["views_count"] = d.get("views_count") or ""
+        try:
+            d["seller"] = json.loads(d.get("seller_json") or "{}")
+        except Exception:
+            d["seller"] = {}
 
         results.append(d)
     return results
@@ -1082,11 +1295,19 @@ def get_stats() -> Dict[str, int]:
     total_searches = conn.execute("SELECT COUNT(*) FROM searches").fetchone()[0]
     active_searches = conn.execute("SELECT COUNT(*) FROM searches WHERE is_active = 1").fetchone()[0]
     total_results = conn.execute("""
-        SELECT COUNT(*) FROM results
-        WHERE status != 'dismissed'
-          AND (is_online = 1 OR status = 'starred' OR (notes IS NOT NULL AND TRIM(notes) != ''))
+        SELECT COUNT(*) FROM results r
+        LEFT JOIN searches s ON r.search_id = s.id
+        WHERE r.status != 'dismissed'
+          AND (s.is_active = 1 OR s.id IS NULL)
+          AND (r.is_online = 1 OR r.status = 'starred' OR (r.notes IS NOT NULL AND TRIM(r.notes) != ''))
     """).fetchone()[0]
-    new_results = conn.execute("SELECT COUNT(*) FROM results WHERE status = 'new' AND is_online = 1").fetchone()[0]
+    new_results = conn.execute("""
+        SELECT COUNT(*) FROM results r
+        LEFT JOIN searches s ON r.search_id = s.id
+        WHERE r.status = 'new'
+          AND r.is_online = 1
+          AND (s.is_active = 1 OR s.id IS NULL)
+    """).fetchone()[0]
     starred_results = conn.execute("SELECT COUNT(*) FROM results WHERE status = 'starred'").fetchone()[0]
     offline_results = conn.execute("SELECT COUNT(*) FROM results WHERE is_online = 0").fetchone()[0]
     conn.close()

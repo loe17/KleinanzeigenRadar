@@ -142,15 +142,38 @@ def evaluate_safety_risk(
     description: str,
     seller_info: str = "",
     platform: str = "kleinanzeigen",
-    ai_settings: Optional[Dict[str, str]] = None
+    ai_settings: Optional[Dict[str, str]] = None,
+    seller_data: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
-    Erkennt typische Betrugs- und Scam-Muster (z.B. PayPal Freunde, Kurier-Tricks, Ausland).
-    Kombiniert robuste heuristische Regelprüfung mit optionaler KI-Ergänzung.
+    Erkennt typische Betrugs- und Scam-Muster (z.B. PayPal Freunde, Kurier-Tricks, Ausland,
+    sehr neues Verkäuferkonto ohne Bewertungen).
     """
+    from datetime import datetime
     text_corpus = f"{title}\n{description}\n{seller_info}".lower()
     flags = []
     risk_score = 5
+
+    # 0. Verkäufer-Metadaten prüfen (Account-Alter & Badges)
+    if seller_data and isinstance(seller_data, dict):
+        since_str = (seller_data.get("since") or "").strip()
+        badges = seller_data.get("badges") or []
+        if since_str:
+            try:
+                since_dt = datetime.strptime(since_str, "%d.%m.%Y")
+                age_days = (datetime.now() - since_dt).days
+                if age_days <= 14:
+                    flags.append(f"Sehr neues Verkäuferkonto (erst aktiv seit {since_str})")
+                    risk_score += 25
+                elif age_days <= 60 and not badges:
+                    flags.append(f"Relativ neues Verkäuferkonto ({since_str}) ohne Bewertungs-Badges")
+                    risk_score += 12
+                elif age_days >= 730:
+                    risk_score = max(0, risk_score - 5)
+            except Exception:
+                pass
+        if any("top" in str(b).lower() or "zuverlässig" in str(b).lower() for b in badges):
+            risk_score = max(0, risk_score - 5)
 
     # 1. PayPal Freunde / ungesicherte Zahlung
     if re.search(r"paypal\s*(nur\s*)?(an\s*)?freunde|f&f|family\s*(&|and)\s*friends", text_corpus):

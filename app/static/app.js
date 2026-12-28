@@ -56,6 +56,8 @@ function initIcons() {
   document.getElementById("btn-close-search-modal").innerHTML = getSvgIcon("x", 16);
   document.getElementById("btn-close-detail-modal").innerHTML = getSvgIcon("x", 16);
   document.getElementById("btn-close-settings-modal").innerHTML = getSvgIcon("x", 16);
+  const btnCloseNeg = document.getElementById("btn-close-neg-modal");
+  if (btnCloseNeg) btnCloseNeg.innerHTML = getSvgIcon("x", 16);
   document.getElementById("icon-detail-ext").innerHTML = getSvgIcon("externalLink", 13);
   document.getElementById("icon-cfg-telegram").innerHTML = getSvgIcon("telegram", 16);
   document.getElementById("icon-test-telegram").innerHTML = getSvgIcon("bell", 14);
@@ -217,14 +219,27 @@ function setupEventListeners() {
   if (btnCopyNeg) {
     btnCopyNeg.addEventListener("click", () => {
       const textEl = document.getElementById("neg-reply-text");
-      if (textEl && textEl.innerText) {
-        navigator.clipboard.writeText(textEl.innerText);
+      const val = textEl ? (textEl.value !== undefined ? textEl.value : textEl.innerText) : "";
+      if (val && val.trim()) {
+        navigator.clipboard.writeText(val.trim());
         showToast(t("toast_copied"), "success");
       }
     });
   }
+  const btnSendChatDirect = document.getElementById("btn-send-chat-direct");
+  if (btnSendChatDirect) {
+    btnSendChatDirect.addEventListener("click", () => sendDirectChatMessage());
+  }
+  const btnSyncChat = document.getElementById("btn-sync-chat");
+  if (btnSyncChat) {
+    btnSyncChat.addEventListener("click", () => syncChatNow());
+  }
+  ["neg-autopilot-enabled", "neg-autopilot-confirm", "neg-autopilot-max"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", saveAutopilotSettings);
+  });
 
-  // Lightbox Steuerung
+  // Lightbox Steuerung (schließt nur über X oder Esc, nicht durch Klick daneben)
   const lbModal = document.getElementById("lightbox-modal");
   const lbCloseBtn = document.getElementById("lightbox-btn-close");
   const lbPrevBtn = document.getElementById("lightbox-btn-prev");
@@ -232,11 +247,6 @@ function setupEventListeners() {
   if (lbCloseBtn) lbCloseBtn.addEventListener("click", closeLightbox);
   if (lbPrevBtn) lbPrevBtn.addEventListener("click", prevLightboxImage);
   if (lbNextBtn) lbNextBtn.addEventListener("click", nextLightboxImage);
-  if (lbModal) {
-    lbModal.addEventListener("click", (e) => {
-      if (e.target === lbModal) closeLightbox();
-    });
-  }
   document.addEventListener("keydown", (e) => {
     if (lbModal && !lbModal.classList.contains("hidden")) {
       if (e.key === "Escape") closeLightbox();
@@ -275,13 +285,7 @@ function setupEventListeners() {
     btnLoadMore.addEventListener("click", () => loadResults(false, true));
   }
 
-  // Modals schließen per Klick auf Overlay oder Close-Button
-  document.querySelectorAll(".modal-overlay").forEach(overlay => {
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) closeModal(overlay.id);
-    });
-  });
-
+  // Modals schließen ausschließlich über das X bzw. Schließen-/Abbrechen-Buttons (kein Klick daneben)
   document.querySelectorAll("[data-close-modal]").forEach(btn => {
     btn.addEventListener("click", () => {
       const modalId = btn.getAttribute("data-close-modal");
@@ -313,9 +317,18 @@ function setupEventListeners() {
     });
   }
 
-  // Begriff hinzufügen & Live-Vorschau
+  // Begriff hinzufügen, Schnell-Buttons (* / |), Beispielanzeigen & Live-Vorschau
   const btnAddTerm = document.getElementById("btn-add-term");
   if (btnAddTerm) btnAddTerm.addEventListener("click", addTermFromInput);
+
+  const btnInsertWildcard = document.getElementById("btn-insert-wildcard");
+  if (btnInsertWildcard) btnInsertWildcard.addEventListener("click", insertWildcardHelper);
+
+  const btnInsertOr = document.getElementById("btn-insert-or");
+  if (btnInsertOr) btnInsertOr.addEventListener("click", insertOrHelper);
+
+  const btnAnalyzeExamples = document.getElementById("btn-analyze-examples");
+  if (btnAnalyzeExamples) btnAnalyzeExamples.addEventListener("click", analyzeExampleAdsFromInput);
 
   const termInput = document.getElementById("term-input");
   if (termInput) {
@@ -325,11 +338,17 @@ function setupEventListeners() {
         addTermFromInput();
       }
     });
+    termInput.addEventListener("input", () => {
+      updateTermsReadableSummary();
+    });
     termInput.addEventListener("input", debounce(updateLiveCountPreview, 350));
   }
 
   const termType = document.getElementById("term-type");
-  if (termType) termType.addEventListener("change", debounce(updateLiveCountPreview, 350));
+  if (termType) {
+    termType.addEventListener("change", () => updateTermsReadableSummary());
+    termType.addEventListener("change", debounce(updateLiveCountPreview, 350));
+  }
 
   ["s-min-price", "s-max-price", "s-plz", "s-radius"].forEach(id => {
     const el = document.getElementById(id);
@@ -718,6 +737,9 @@ function openDetailModal(resultId) {
   // Verfügbarkeits-Banner (Offline / Reserviert)
   updateDetailAvailabilityBanner(r.is_online, r.is_reserved);
 
+  // Verkäufer-Infos, Attribute & Aufrufe rendern
+  renderRichDetailBoxes(r);
+
   // KI-Deal-Score & Betrugs-Radar rendern
   renderDealScoreCard(r.deal_score);
   renderSafetyScoreCard(r.safety_score);
@@ -817,6 +839,12 @@ function openDetailModal(resultId) {
           document.getElementById("detail-description").innerText = updated.description;
           r.description = updated.description;
         }
+        r.seller = updated.seller || r.seller || {};
+        r.details = updated.details || r.details || {};
+        r.features = updated.features || r.features || [];
+        r.categories = updated.categories || r.categories || [];
+        r.views_count = updated.views_count || r.views_count || "";
+        renderRichDetailBoxes(r);
         if (updated.deal_score) {
           r.deal_score = updated.deal_score;
           renderDealScoreCard(updated.deal_score);
@@ -847,6 +875,68 @@ function openDetailModal(resultId) {
     .catch(() => {});
 
   openModal("modal-detail");
+}
+
+function renderRichDetailBoxes(r) {
+  // Aufrufe
+  const viewsEl = document.getElementById("detail-views-count");
+  if (viewsEl) {
+    if (r.views_count) {
+      viewsEl.innerText = `👁 ${r.views_count} Aufrufe`;
+      viewsEl.style.display = "inline";
+    } else {
+      viewsEl.style.display = "none";
+    }
+  }
+
+  // Verkäufer-Infos
+  const sellerBox = document.getElementById("detail-seller-box");
+  if (sellerBox) {
+    const s = r.seller || {};
+    const parts = [];
+    if (s.name) parts.push(`<b>Verkäufer:</b> ${escapeHtml(s.name)}`);
+    if (s.type) parts.push(`<span class="tag" style="padding: 1px 6px; font-size: 11px;">${s.type === "commercial" ? "Gewerblich" : "Privat"}</span>`);
+    if (s.since) parts.push(`<span>Aktiv seit ${escapeHtml(s.since)}</span>`);
+    if (Array.isArray(s.badges) && s.badges.length > 0) {
+      parts.push(s.badges.map(b => `<span class="tag" style="background: rgba(34, 197, 94, 0.12); color: #15803d; padding: 1px 6px; font-size: 11px;">${escapeHtml(b)}</span>`).join(" "));
+    }
+    if (parts.length > 0) {
+      sellerBox.innerHTML = `<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">${parts.join(" &bull; ")}</div>`;
+      sellerBox.style.display = "block";
+    } else {
+      sellerBox.style.display = "none";
+    }
+  }
+
+  // Kategorien, Details & Ausstattung
+  const attrBox = document.getElementById("detail-attributes-box");
+  if (attrBox) {
+    const cats = Array.isArray(r.categories) ? r.categories : [];
+    const details = (r.details && typeof r.details === "object") ? r.details : {};
+    const features = Array.isArray(r.features) ? r.features : [];
+    const detailEntries = Object.entries(details);
+
+    if (cats.length > 0 || detailEntries.length > 0 || features.length > 0) {
+      let html = "";
+      if (cats.length > 0) {
+        html += `<div style="margin-bottom: 6px; color: var(--text-secondary);"><b>Kategorie:</b> ${cats.map(c => escapeHtml(c)).join(" &rsaquo; ")}</div>`;
+      }
+      if (detailEntries.length > 0) {
+        html += `<div style="display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: ${features.length ? '6px' : '0'};">` +
+          detailEntries.map(([k, v]) => `<span><span style="color: var(--text-secondary);">${escapeHtml(k)}:</span> <b>${escapeHtml(v)}</b></span>`).join("") +
+          `</div>`;
+      }
+      if (features.length > 0) {
+        html += `<div style="display: flex; flex-wrap: wrap; gap: 4px;">` +
+          features.map(f => `<span class="tag" style="font-size: 11px; padding: 1px 6px;">${escapeHtml(f)}</span>`).join("") +
+          `</div>`;
+      }
+      attrBox.innerHTML = html;
+      attrBox.style.display = "block";
+    } else {
+      attrBox.style.display = "none";
+    }
+  }
 }
 
 function updateDetailAvailabilityBanner(isOnline, isReserved) {
@@ -916,6 +1006,7 @@ function renderTermsList() {
 
   if (currentTerms.length === 0) {
     container.innerHTML = `<span style="font-size: 12px; color: var(--text-muted); font-style: italic;">${t('no_terms_yet')}</span>`;
+    updateTermsReadableSummary();
     return;
   }
 
@@ -932,6 +1023,156 @@ function renderTermsList() {
     `;
     container.appendChild(pill);
   });
+  updateTermsReadableSummary();
+}
+
+function insertWildcardHelper() {
+  const input = document.getElementById("term-input");
+  if (!input) return;
+  const val = input.value;
+  const start = input.selectionStart || 0;
+  const end = input.selectionEnd || 0;
+  if (start !== end) {
+    const selected = val.slice(start, end);
+    input.value = val.slice(0, start) + `*${selected}*` + val.slice(end);
+    input.setSelectionRange(start + selected.length + 2, start + selected.length + 2);
+  } else if (val.trim() && !val.trim().startsWith("*") && !val.trim().endsWith("*")) {
+    input.value = `*${val.trim()}*`;
+  } else {
+    input.value = val.slice(0, start) + "*" + val.slice(end);
+    input.setSelectionRange(start + 1, start + 1);
+  }
+  input.focus();
+  updateTermsReadableSummary();
+  updateLiveCountPreview();
+}
+
+function insertOrHelper() {
+  const input = document.getElementById("term-input");
+  if (!input) return;
+  const val = input.value;
+  const pos = input.selectionStart !== null ? input.selectionStart : val.length;
+  const insertion = (val.slice(0, pos).endsWith(" ") || pos === 0) ? "| " : " | ";
+  input.value = val.slice(0, pos) + insertion + val.slice(pos);
+  const nextPos = pos + insertion.length;
+  input.focus();
+  input.setSelectionRange(nextPos, nextPos);
+  updateTermsReadableSummary();
+}
+
+function _formatReadableTerm(text) {
+  const clean = text.trim();
+  if (clean.includes("|")) {
+    const alts = clean.split("|").map(a => a.trim()).filter(Boolean).map(a => _formatReadableTerm(a));
+    return `(${alts.join(" <b>oder</b> ")})`;
+  }
+  if (clean.includes("*")) {
+    return `<code>${escapeHtml(clean)}</code> <span style="opacity:0.75;">(Wortteil)</span>`;
+  }
+  return `<b>${escapeHtml(clean)}</b>`;
+}
+
+function updateTermsReadableSummary() {
+  const box = document.getElementById("terms-readable-summary");
+  if (!box) return;
+
+  const typedVal = document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "";
+  const typedType = document.getElementById("term-type") ? document.getElementById("term-type").value : "include";
+
+  const effectiveTerms = [...currentTerms];
+  if (typedVal && !effectiveTerms.some(x => x.text.toLowerCase() === typedVal.toLowerCase())) {
+    effectiveTerms.push({ text: typedVal, type: typedType });
+  }
+
+  const includes = effectiveTerms.filter(x => x.type !== "exclude" && x.text.trim());
+  const excludes = effectiveTerms.filter(x => x.type === "exclude" && x.text.trim());
+
+  if (includes.length === 0 && excludes.length === 0) {
+    box.style.display = "none";
+    return;
+  }
+
+  let parts = [];
+  if (includes.length > 0) {
+    const incHtml = includes.map(x => _formatReadableTerm(x.text)).join(" <span style='color: #16a34a; font-weight: 700;'>UND</span> ");
+    parts.push(`<span style="color: #15803d; font-weight: 600;">Gesucht:</span> ${incHtml}`);
+  }
+  if (excludes.length > 0) {
+    const excHtml = excludes.map(x => _formatReadableTerm(x.text)).join(", ");
+    parts.push(`<span style="color: #dc2626; font-weight: 600;">Ausgeschlossen:</span> ${excHtml}`);
+  }
+
+  box.innerHTML = parts.join(" &nbsp;&bull;&nbsp; ");
+  box.style.display = "block";
+}
+
+async function analyzeExampleAdsFromInput() {
+  const textarea = document.getElementById("s-example-urls");
+  const statusEl = document.getElementById("example-analyze-status");
+  const btn = document.getElementById("btn-analyze-examples");
+  if (!textarea) return;
+
+  const urls = textarea.value
+    .split(/[\n,\s]+/)
+    .map(u => u.trim())
+    .filter(u => u.startsWith("http"));
+
+  if (urls.length === 0) {
+    showToast("Bitte mindestens einen gültigen Kleinanzeigen-Link einfügen.", "error");
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.style.display = "block";
+    statusEl.innerText = `Analysiere ${urls.length} Beispielanzeige(n)...`;
+  }
+
+  try {
+    const res = await fetch("/api/searches/analyze-examples", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls })
+    });
+    const data = await res.json();
+    if (!data.success) {
+      if (statusEl) statusEl.innerText = data.error || "Analyse fehlgeschlagen.";
+      showToast(data.error || "Analyse fehlgeschlagen", "error");
+      return;
+    }
+
+    if (data.name && !document.getElementById("s-name").value.trim()) {
+      document.getElementById("s-name").value = data.name;
+    } else if (data.name) {
+      document.getElementById("s-name").value = data.name;
+    }
+
+    if (Array.isArray(data.terms) && data.terms.length > 0) {
+      currentTerms = data.terms.map(item => ({
+        text: String(item.text || "").trim(),
+        type: item.type === "exclude" ? "exclude" : "include"
+      })).filter(item => item.text);
+      renderTermsList();
+    }
+
+    if (data.min_price !== null && data.min_price !== undefined) {
+      document.getElementById("s-min-price").value = data.min_price;
+    }
+    if (data.max_price !== null && data.max_price !== undefined) {
+      document.getElementById("s-max-price").value = data.max_price;
+    }
+
+    if (statusEl) {
+      statusEl.innerText = `${data.analyzed_count} Beispielanzeige(n) ausgewertet (${data.source === "heuristic" ? "Heuristik" : data.source}). Felder wurden befüllt – prüfe sie vor dem Speichern.`;
+    }
+    showToast("Suchauftrag automatisch befüllt!", "success");
+    updateLiveCountPreview();
+  } catch (err) {
+    if (statusEl) statusEl.innerText = "Fehler bei der Analyse der Beispielanzeigen.";
+    showToast("Fehler bei Beispielanalyse", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function addTermFromInput() {
@@ -968,21 +1209,16 @@ async function updateLiveCountPreview() {
   const iconEl = document.getElementById("icon-live-preview");
   if (!box || !textEl || !iconEl) return;
 
-  // Suchbegriff für Vorschau ermitteln:
-  // Entweder das aktuell im Feld eingetippte Wort (falls 'include')
-  // oder der erste/alle Suchbegriffe aus currentTerms
   const typedVal = (document.getElementById("term-input") ? document.getElementById("term-input").value.trim() : "");
   const typedType = document.getElementById("term-type") ? document.getElementById("term-type").value : "include";
-  
-  const includeTerms = currentTerms.filter(t => t.type === "include").map(t => t.text.trim()).filter(Boolean);
-  let allIncludeWords = [...includeTerms];
-  if (typedVal && typedType === "include" && !allIncludeWords.some(w => w.toLowerCase() === typedVal.toLowerCase())) {
-    allIncludeWords.push(typedVal);
-  }
-  const rawQuery = allIncludeWords.join(" ");
-  const queryForPreview = rawQuery.replace(/[*?]+/g, " ").replace(/\s+/g, " ").trim();
 
-  if (!queryForPreview) {
+  const effectiveTerms = currentTerms.map(t => ({ text: t.text.trim(), type: t.type || "include" })).filter(t => t.text);
+  if (typedVal && !effectiveTerms.some(t => t.text.toLowerCase() === typedVal.toLowerCase())) {
+    effectiveTerms.push({ text: typedVal, type: typedType });
+  }
+
+  const hasInclude = effectiveTerms.some(t => t.type === "include");
+  if (!hasInclude) {
     box.className = "live-preview-box";
     iconEl.innerHTML = getSvgIcon("search", 14);
     textEl.innerText = t("live_count_prompt");
@@ -994,29 +1230,41 @@ async function updateLiveCountPreview() {
   iconEl.innerHTML = getSvgIcon("spinner", 14);
   textEl.innerText = t("live_count_loading");
 
-  const minPrice = document.getElementById("s-min-price") ? document.getElementById("s-min-price").value.trim() : "";
-  const maxPrice = document.getElementById("s-max-price") ? document.getElementById("s-max-price").value.trim() : "";
+  const minPriceRaw = document.getElementById("s-min-price") ? document.getElementById("s-min-price").value.trim() : "";
+  const maxPriceRaw = document.getElementById("s-max-price") ? document.getElementById("s-max-price").value.trim() : "";
   const plz = document.getElementById("s-plz") ? document.getElementById("s-plz").value.trim() : "";
-  const radius = document.getElementById("s-radius") ? document.getElementById("s-radius").value : "0";
+  const radiusRaw = document.getElementById("s-radius") ? document.getElementById("s-radius").value.trim() : "0";
 
-  const params = new URLSearchParams();
-  params.append("query", queryForPreview);
-  if (minPrice) params.append("min_price", minPrice);
-  if (maxPrice) params.append("max_price", maxPrice);
-  if (plz) params.append("postal_code", plz);
-  if (radius && radius !== "0") params.append("radius", radius);
+  const payload = {
+    terms: effectiveTerms,
+    min_price: minPriceRaw !== "" && !isNaN(parseFloat(minPriceRaw)) ? parseFloat(minPriceRaw) : null,
+    max_price: maxPriceRaw !== "" && !isNaN(parseFloat(maxPriceRaw)) ? parseFloat(maxPriceRaw) : null,
+    postal_code: plz,
+    radius: parseInt(radiusRaw) || 0,
+    search_in_description: document.getElementById("s-search-in-desc") ? document.getElementById("s-search-in-desc").checked : true,
+    case_sensitive: document.getElementById("s-case-sensitive") ? document.getElementById("s-case-sensitive").checked : false
+  };
 
   try {
-    const res = await fetch(`/api/searches/preview-count?${params.toString()}`);
+    const res = await fetch("/api/searches/preview-stats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
     const data = await res.json();
-    const count = data.count || 0;
+    const strictCount = data.estimated_strict || 0;
+    const pageMatched = data.page_matched || 0;
+    const pageTotal = data.page_total || 0;
 
     box.className = "live-preview-box";
-    if (count > 0) {
+    if (strictCount > 0 || pageMatched > 0) {
       box.classList.add("has-results");
       iconEl.innerHTML = getSvgIcon("search", 14);
-      const formatted = count.toLocaleString(currentLang === "de" ? "de-DE" : "en-US");
-      textEl.innerText = t("live_count_results").replace("{count}", formatted);
+      const formatted = strictCount.toLocaleString(currentLang === "de" ? "de-DE" : "en-US");
+      const baseText = t("live_count_results").replace("{count}", formatted);
+      textEl.innerText = pageTotal > 0
+        ? `${baseText} (${pageMatched} von ${pageTotal} auf Seite 1 erfüllen alle UND-/Ausschlusskriterien)`
+        : baseText;
     } else {
       iconEl.innerHTML = getSvgIcon("alert", 14);
       textEl.innerText = t("live_count_zero");
@@ -1096,6 +1344,11 @@ function openSearchModal(searchData = null) {
     const priceDropEl = document.getElementById("s-notify-price-drop");
     if (priceDropEl) priceDropEl.checked = true;
   }
+
+  const exUrlsEl = document.getElementById("s-example-urls");
+  if (exUrlsEl) exUrlsEl.value = "";
+  const exStatEl = document.getElementById("example-analyze-status");
+  if (exStatEl) { exStatEl.style.display = "none"; exStatEl.innerText = ""; }
 
   updateRadiusState();
   renderTermsList();
@@ -1404,7 +1657,12 @@ async function openSettingsModal() {
     document.getElementById("cfg-email-to").value = settings.email_to || "";
     document.getElementById("cfg-github-repo").value = settings.github_repo || "loe17/KleinanzeigenRadar";
 
-    // Facebook & KI-Einstellungen
+    // Kleinanzeigen, Facebook & KI-Einstellungen
+    const kaCookieEl = document.getElementById("cfg-ka-cookie");
+    if (kaCookieEl) {
+      kaCookieEl.value = "";
+      kaCookieEl.placeholder = settings.kleinanzeigen_session_cookie_masked ? t("ph_secret_unchanged") : "Cookie-Header aus dem Browser (z. B. JSESSIONID=...; ...)";
+    }
     const fbCookieEl = document.getElementById("cfg-fb-cookie");
     if (fbCookieEl) {
       fbCookieEl.value = "";
@@ -1506,6 +1764,9 @@ async function handleSettingsFormSubmit(e) {
 
   const tgToken = document.getElementById("cfg-telegram-token").value.trim();
   if (tgToken) payload.telegram_bot_token = tgToken;
+
+  const kaCookie = document.getElementById("cfg-ka-cookie") ? document.getElementById("cfg-ka-cookie").value.trim() : "";
+  if (kaCookie) payload.kleinanzeigen_session_cookie = kaCookie;
 
   const fbCookie = document.getElementById("cfg-fb-cookie") ? document.getElementById("cfg-fb-cookie").value.trim() : "";
   if (fbCookie) payload.facebook_session_cookie = fbCookie;
@@ -1759,7 +2020,7 @@ function updateRadiusState() {
   const hasPlz = plzEl && plzEl.value.trim().length > 0;
   if (radiusEl) {
     radiusEl.disabled = !hasPlz;
-    if (!hasPlz) radiusEl.value = "0";
+    if (!hasPlz) radiusEl.value = "";
   }
   if (hintEl) {
     hintEl.style.display = hasPlz ? "none" : "block";
@@ -1927,7 +2188,7 @@ function nextLightboxImage() {
   updateLightboxView();
 }
 
-// --- KI-Verhandlungsassistent ---
+// --- Verkäufer-Chat & KI-Verhandlungsassistent ---
 
 async function openNegotiationModal(ad) {
   if (!ad) return;
@@ -1936,21 +2197,56 @@ async function openNegotiationModal(ad) {
   const styleSelect = document.getElementById("neg-style");
   const stopCondInput = document.getElementById("neg-stop-condition");
   const sellerInput = document.getElementById("neg-seller-input");
-  const suggBox = document.getElementById("neg-suggestion-box");
+  const replyInput = document.getElementById("neg-reply-text");
+  const syncBtn = document.getElementById("btn-sync-chat");
+  const sendBtn = document.getElementById("btn-send-chat-direct");
+  const syncHint = document.getElementById("neg-sync-hint");
+  const apEnabled = document.getElementById("neg-autopilot-enabled");
+  const apConfirm = document.getElementById("neg-autopilot-confirm");
+  const apMax = document.getElementById("neg-autopilot-max");
 
   if (sellerInput) sellerInput.value = "";
-  if (suggBox) suggBox.style.display = "none";
+  if (replyInput) replyInput.value = "";
+
+  const isFb = (ad.platform || "kleinanzeigen") === "facebook";
 
   try {
-    const res = await fetch(`/api/results/${ad.id}/negotiation`);
-    const neg = await res.json();
+    const res = await fetch(`/api/results/${ad.id}/chat`);
+    const chat = await res.json();
+    const neg = chat.negotiation || {};
+
     if (targetPriceInput) targetPriceInput.value = neg.target_price || "";
     if (styleSelect && neg.style) styleSelect.value = neg.style;
     if (stopCondInput) stopCondInput.value = neg.stop_condition || "";
-    renderNegotiationChat(neg.history || []);
-    if (neg.last_suggestion) {
-      document.getElementById("neg-reply-text").innerText = neg.last_suggestion;
-      document.getElementById("neg-suggestion-box").style.display = "block";
+    if (apEnabled) {
+      apEnabled.checked = Boolean(chat.autopilot_enabled);
+      apEnabled.disabled = isFb;
+    }
+    if (apConfirm) apConfirm.checked = chat.autopilot_require_confirm !== false;
+    if (apMax) apMax.value = chat.autopilot_max_messages || 5;
+
+    if (syncBtn) syncBtn.style.display = isFb ? "none" : "inline-flex";
+    if (sendBtn) {
+      sendBtn.innerText = isFb ? "Im Verlauf speichern (Copy-Modus)" : t("btn_send_to_seller");
+    }
+    if (syncHint) {
+      if (isFb) {
+        syncHint.innerText = "Facebook Marketplace: Sicherer Copy-Modus (Text kopieren & direkt bei Facebook einfügen, um Kontosperren zu vermeiden).";
+      } else if (!chat.has_ka_cookie) {
+        syncHint.innerText = "Hinweis: Für direkten Versand & Chat-Sync bitte dein Kleinanzeigen Session-Cookie in den Einstellungen hinterlegen.";
+      } else {
+        syncHint.innerText = chat.conversation_id
+          ? `Mit Kleinanzeigen-Unterhaltung synchronisiert (ID: ${chat.conversation_id}).`
+          : "Kleinanzeigen Session-Cookie aktiv – bereit zum direkten Senden & Synchronisieren.";
+      }
+    }
+
+    const combinedMessages = (chat.messages && chat.messages.length > 0)
+      ? chat.messages
+      : (neg.history || []);
+    renderNegotiationChat(combinedMessages);
+    if (neg.last_suggestion && replyInput && !replyInput.value) {
+      replyInput.value = neg.last_suggestion;
     }
   } catch (e) {
     renderNegotiationChat([]);
@@ -1963,7 +2259,7 @@ function renderNegotiationChat(history) {
   const container = document.getElementById("neg-chat-history");
   if (!container) return;
   if (!history || history.length === 0) {
-    container.innerHTML = `<div style="font-size: 12.5px; color: var(--text-secondary); text-align: center; padding: 16px;">Noch kein Gesprächsverlauf. Klicke auf 'Nächste Nachricht vorschlagen' für den Einstieg.</div>`;
+    container.innerHTML = `<div style="font-size: 12.5px; color: var(--text-secondary); text-align: center; padding: 16px;">Noch kein Gesprächsverlauf. Schreibe eine Nachricht oder klicke auf 'KI-Nachricht vorschlagen'.</div>`;
     return;
   }
   container.innerHTML = history.map(msg => {
@@ -1972,19 +2268,122 @@ function renderNegotiationChat(history) {
     if (msg.sender === "seller") {
       cls = "neg-msg-seller";
       senderName = "Verkäufer";
-    } else if (msg.sender === "user") {
+    } else if (msg.sender === "user" || msg.sender === "me") {
       cls = "neg-msg-user";
-      senderName = "Du";
+      senderName = msg.sent_status === "synced" ? "Du (synchronisiert)" : "Du";
+    } else if (msg.sender === "assistant_draft") {
+      cls = "neg-msg-assistant";
+      senderName = "KI-Entwurf (wartet auf Bestätigung)";
     }
+    const ts = msg.timestamp || (msg.created_at ? msg.created_at.slice(11, 16) : "");
+    const draftAction = (msg.sender === "assistant_draft" && msg.id)
+      ? `<div style="margin-top: 6px;"><button type="button" class="btn btn-primary btn-sm" onclick="sendDraftMessage(${msg.id}, ${JSON.stringify(msg.text).replace(/"/g, '&quot;')})">Jetzt an Verkäufer senden</button></div>`
+      : "";
     return `
       <div class="neg-msg-bubble ${cls}">
-        <div style="font-size: 11px; opacity: 0.75; margin-bottom: 2px;">${senderName} ${msg.timestamp ? `(${msg.timestamp})` : ''}</div>
+        <div style="font-size: 11px; opacity: 0.75; margin-bottom: 2px;">${escapeHtml(senderName)} ${ts ? `(${escapeHtml(ts)})` : ''}</div>
         <div>${escapeHtml(msg.text)}</div>
         ${msg.strategy ? `<div style="font-size: 11px; margin-top: 4px; font-style: italic; opacity: 0.85;">Strategie: ${escapeHtml(msg.strategy)}</div>` : ''}
+        ${draftAction}
       </div>
     `;
   }).join("");
   container.scrollTop = container.scrollHeight;
+}
+
+async function saveAutopilotSettings() {
+  if (!selectedResult) return;
+  const payload = {
+    enabled: document.getElementById("neg-autopilot-enabled") ? document.getElementById("neg-autopilot-enabled").checked : false,
+    require_confirm: document.getElementById("neg-autopilot-confirm") ? document.getElementById("neg-autopilot-confirm").checked : true,
+    max_messages: parseInt(document.getElementById("neg-autopilot-max")?.value) || 5,
+    target_price: parseFloat(document.getElementById("neg-target-price")?.value) || null,
+    style: document.getElementById("neg-style")?.value || "freundlich",
+    stop_condition: document.getElementById("neg-stop-condition")?.value.trim() || ""
+  };
+  try {
+    await fetch(`/api/results/${selectedResult.id}/chat/autopilot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    showToast(payload.enabled ? "KI-Autopilot aktiviert" : "KI-Autopilot aktualisiert", "success");
+  } catch (e) {
+    showToast("Fehler beim Speichern der Autopilot-Einstellungen", "error");
+  }
+}
+
+async function sendDraftMessage(messageId, text) {
+  await sendDirectChatMessage(text, messageId);
+}
+
+async function sendDirectChatMessage(overrideText = null, draftMessageId = null) {
+  if (!selectedResult) return;
+  const replyEl = document.getElementById("neg-reply-text");
+  const text = (overrideText !== null ? overrideText : (replyEl ? replyEl.value : "")).trim();
+  if (!text) {
+    showToast("Bitte zuerst eine Nachricht eingeben oder von der KI vorschlagen lassen.", "error");
+    return;
+  }
+
+  const isFb = (selectedResult.platform || "kleinanzeigen") === "facebook";
+  const btn = document.getElementById("btn-send-chat-direct");
+  if (btn) btn.disabled = true;
+
+  try {
+    const res = await fetch(`/api/results/${selectedResult.id}/chat/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        message_id: draftMessageId,
+        local_only: isFb
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      renderNegotiationChat(data.messages || []);
+      if (replyEl && overrideText === null) replyEl.value = "";
+      if (isFb) {
+        navigator.clipboard.writeText(text).catch(() => {});
+        showToast("Im Verlauf gespeichert & in Zwischenablage kopiert!", "success");
+      } else {
+        showToast("Nachricht an Verkäufer gesendet!", "success");
+      }
+    } else {
+      showToast(data.error || "Senden fehlgeschlagen", "error");
+    }
+  } catch (e) {
+    showToast("Netzwerkfehler beim Senden", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function syncChatNow() {
+  if (!selectedResult) return;
+  const btn = document.getElementById("btn-sync-chat");
+  if (btn) btn.disabled = true;
+  showToast("Synchronisiere Chat mit Kleinanzeigen...", "info");
+  try {
+    const res = await fetch(`/api/results/${selectedResult.id}/chat/sync`, { method: "POST" });
+    const data = await res.json();
+    if (data.success) {
+      renderNegotiationChat(data.messages || []);
+      showToast(
+        data.synced_count > 0
+          ? `${data.synced_count} neue Nachricht(en) synchronisiert.`
+          : "Chat ist auf dem neuesten Stand.",
+        "success"
+      );
+    } else {
+      showToast(data.error || "Chat-Sync fehlgeschlagen", "error");
+    }
+  } catch (e) {
+    showToast("Fehler beim Chat-Sync", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function stepNegotiation() {
@@ -2011,8 +2410,8 @@ async function stepNegotiation() {
     const updated = await res.json();
     renderNegotiationChat(updated.history || []);
     if (updated.last_suggestion) {
-      document.getElementById("neg-reply-text").innerText = updated.last_suggestion;
-      document.getElementById("neg-suggestion-box").style.display = "block";
+      const replyEl = document.getElementById("neg-reply-text");
+      if (replyEl) replyEl.value = updated.last_suggestion;
       document.getElementById("neg-seller-input").value = "";
     }
     if (updated.should_stop) {

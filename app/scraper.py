@@ -131,9 +131,14 @@ def fetch_live_result_count(
             return 0
 
         soup = BeautifulSoup(resp.text, "html.parser")
-        summary = soup.find(id="srp-breadcrumb-summary") or soup.find(class_="breadcrumb-summary")
-        summary_text = summary.get_text(strip=True) if summary else resp.text
-
+        summary = (
+            soup.find(id="srp-breadcrumb-summary")
+            or soup.find(class_="breadcrump-summary")
+            or soup.find(class_="breadcrumb-summary")
+        )
+        if not summary:
+            return 0
+        summary_text = summary.get_text(" ", strip=True)
         match = re.search(r"([\d.,]+)\s*Ergebnisse", summary_text)
         if match:
             clean_num = match.group(1).replace(".", "").replace(",", "")
@@ -142,6 +147,130 @@ def fetch_live_result_count(
     except Exception as e:
         logger.warning(f"Fehler bei Live-Count Abfrage für '{query}': {e}")
         return 0
+
+
+def _build_query_combinations(include_terms: List[str], max_combos: int = 4) -> List[str]:
+    """Erzeugt bereinigte Suchanfragen aus Include-Begriffen (kombiniert alle per UND, splittet bei |)."""
+    if not include_terms:
+        return [""]
+    term_options = []
+    for it in include_terms:
+        if "|" in it:
+            alts = [re.sub(r"[*?\"']+", "", a).strip() for a in it.split("|")]
+            alts = [a for a in alts if a]
+            term_options.append(alts if alts else [""])
+        else:
+            cleaned = re.sub(r"[*?\"']+", "", it).strip()
+            term_options.append([cleaned] if cleaned else [""])
+
+    import itertools
+    search_queries = []
+    seen_queries = set()
+    for combo in itertools.product(*term_options):
+        q = " ".join(part for part in combo if part).strip()
+        if q and q not in seen_queries:
+            seen_queries.add(q)
+            search_queries.append(q)
+        if len(search_queries) >= max_combos:
+            break
+    return search_queries or [""]
+
+
+def fetch_live_preview_stats(
+    terms: List[Dict[str, str]],
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    postal_code: str = "",
+    radius: int = 0,
+    search_in_description: bool = True,
+    case_sensitive: bool = False
+) -> Dict[str, Any]:
+    """
+    Prüft die erste Ergebnisseite auf Kleinanzeigen und wendet striktes UND + Ausschlussbegriffe
+    sowie Preisgrenzen lokal an, damit die Live-Vorschau exakt zur echten Suchlogik passt.
+    """
+    include_terms = [t["text"].strip() for t in (terms or []) if t.get("type", "include") == "include" and t.get("text", "").strip()]
+    if not include_terms:
+        return {"count": 0, "page_total": 0, "page_matched": 0, "estimated_strict": 0}
+
+    queries = _build_query_combinations(include_terms, max_combos=3)
+    session = requests.Session()
+    session.headers.update(DEFAULT_HEADERS)
+
+    unique_ads: Dict[str, Dict[str, Any]] = {}
+    platform_counts: List[int] = []
+
+    for q in queries:
+        url = build_search_url_for_query(
+            query=q,
+            min_price=min_price,
+            max_price=max_price,
+            postal_code=postal_code or "",
+            radius=radius or 0,
+            page=1
+        )
+        try:
+            resp = session.get(url, headers=DEFAULT_HEADERS, timeout=8)
+            if resp.status_code != 200:
+                continue
+            soup = BeautifulSoup(resp.text, "html.parser")
+            summary = (
+                soup.find(id="srp-breadcrumb-summary")
+                or soup.find(class_="breadcrump-summary")
+                or soup.find(class_="breadcrumb-summary")
+            )
+            if summary:
+                m = re.search(r"([\d.,]+)\s*Ergebnisse", summary.get_text(" ", strip=True))
+                if m:
+                    platform_counts.append(int(m.group(1).replace(".", "").replace(",", "")))
+            for ad in parse_articles_from_soup(soup):
+                unique_ads[ad["adid"]] = ad
+        except Exception as e:
+            logger.debug(f"Live-Preview Abruf fehlgeschlagen für '{q}': {e}")
+
+    search_criteria = {
+        "terms": terms,
+        "case_sensitive": case_sensitive,
+        "search_in_description": search_in_description
+    }
+
+    page_matched = 0
+    for ad in unique_ads.values():
+        num_p = ad.get("numeric_price")
+        if num_p is not None:
+            if min_price is not None and num_p < float(min_price):
+                continue
+            if max_price is not None and num_p > float(max_price):
+                continue
+        ok, _ = matches_keywords(
+            search_criteria=search_criteria,
+            title=ad.get("title", ""),
+            description=ad.get("description", ""),
+            ocr_text=""
+        )
+        if ok:
+            page_matched += 1
+
+    page_total = len(unique_ads)
+    # Deduplizierte Plattform-Schätzung (max statt blinder Addition bei UND/ODER-Überlappung)
+    platform_total = max(platform_counts) if platform_counts else page_total
+    if len(queries) > 1 and platform_counts:
+        # Bei echten ODER-Alternativen leicht skalieren, gedeckelt auf Summe
+        platform_total = min(sum(platform_counts), max(platform_counts) + int(sum(platform_counts[1:]) * 0.7))
+
+    if page_total > 0:
+        ratio = page_matched / page_total
+        estimated_strict = max(page_matched, int(round(platform_total * ratio))) if page_matched > 0 else 0
+    else:
+        estimated_strict = 0
+
+    return {
+        "count": estimated_strict,
+        "platform_count": platform_total,
+        "page_total": page_total,
+        "page_matched": page_matched,
+        "estimated_strict": estimated_strict
+    }
 
 def parse_price(price_str: str) -> Optional[float]:
     """Wandelt einen Preis-String wie '120 € VB' oder '1.250 €' in eine Zahl um."""
@@ -201,8 +330,23 @@ def _analyze_ad_page_status(resp: requests.Response, platform: str = "kleinanzei
         return {"is_online": False, "is_reserved": False, "reason": "Anzeige laut Kleinanzeigen gelöscht/deaktiviert"}
 
     soup = BeautifulSoup(resp.text, "html.parser")
+    if soup.find(id="srchrslt-adexpired"):
+        return {"is_online": False, "is_reserved": False, "reason": "Anzeige abgelaufen (#srchrslt-adexpired)"}
+
     title_el = soup.find(id="viewad-title")
     desc_el = soup.find(id="viewad-description-text")
+
+    if soup.select_one(".badge-sold"):
+        return {"is_online": False, "is_reserved": False, "reason": "Anzeige als verkauft markiert"}
+
+    if title_el:
+        title_classes = " ".join(title_el.get("class") or []).lower()
+        title_txt = title_el.get_text(" ", strip=True)
+        title_low = title_txt.lower()
+        if "is-sold" in title_classes or title_low.startswith("verkauft") or "verkauft •" in title_low:
+            return {"is_online": False, "is_reserved": False, "reason": "Anzeige verkauft"}
+        if title_low.startswith("gelöscht") or "gelöscht •" in title_low:
+            return {"is_online": False, "is_reserved": False, "reason": "Anzeige gelöscht"}
 
     if not title_el and not desc_el:
         # Wenn weder Titel noch Beschreibung im DOM sind und ein Fehlerhinweis existiert
@@ -244,12 +388,171 @@ def check_ad_online_status(
         return {"is_online": None, "is_reserved": False, "reason": str(e)}
 
 
+def _extract_seller_info(soup: BeautifulSoup) -> Dict[str, Any]:
+    """Extrahiert Verkäufer-Metadaten (Name, Privat/Gewerblich, Aktiv seit, Badges, User-ID)."""
+    seller: Dict[str, Any] = {}
+    contact = soup.find(id="viewad-contact") or soup.select_one(".userprofile-vip") or soup
+
+    name_el = (
+        contact.select_one(".userprofile-vip a")
+        or contact.select_one(".userprofile-vip .text-body-regular-strong")
+        or soup.select_one("#viewad-bizteaser--title a")
+        or soup.select_one(".userprofile-vip")
+    )
+    if name_el:
+        name_txt = name_el.get_text(" ", strip=True)
+        if name_txt:
+            seller["name"] = name_txt[:80]
+
+    # User-ID aus Bestandsliste-Link
+    user_link = soup.find("a", href=re.compile(r"userId=\d+"))
+    if user_link:
+        m_uid = re.search(r"userId=(\d+)", user_link.get("href", ""))
+        if m_uid:
+            seller["user_id"] = m_uid.group(1)
+
+    profile_box = soup.find(id="viewad-profile-box") or soup.select_one("#viewad-contact") or soup
+    profile_text = profile_box.get_text(" ", strip=True) if profile_box else ""
+
+    if "gewerblich" in profile_text.lower() or soup.find(id="viewad-bizteaser--title"):
+        seller["type"] = "commercial"
+    elif profile_text:
+        seller["type"] = "private"
+
+    m_since = re.search(r"Aktiv seit\s+(\d{1,2}\.\d{1,2}\.\d{4})", profile_text)
+    if m_since:
+        seller["since"] = m_since.group(1)
+
+    badges = []
+    for b_el in soup.select(".userbadges-profile-badge, .userbadge-tag, [class*='userbadge']"):
+        b_txt = b_el.get_text(" ", strip=True)
+        if b_txt and len(b_txt) < 60 and b_txt not in badges:
+            badges.append(b_txt)
+    if badges:
+        seller["badges"] = badges[:6]
+
+    return seller
+
+
+def _extract_ad_rich_fields(soup: BeautifulSoup, ad_url: str = "") -> Dict[str, Any]:
+    """Extrahiert strukturierte Zusatzdaten aus einer Kleinanzeigen-Detailseite (inspiriert von ebay-kleinanzeigen-api)."""
+    # Titel
+    title = ""
+    title_el = soup.find(id="viewad-title")
+    if title_el:
+        raw_t = title_el.get_text(" ", strip=True)
+        title = raw_t.split(" • ")[-1].strip() if " • " in raw_t else raw_t
+
+    # Preis & VB
+    price_text = ""
+    price_el = soup.find(id="viewad-price")
+    if price_el:
+        price_text = price_el.get_text(" ", strip=True)
+    price_num = parse_price(price_text)
+    negotiable = "vb" in price_text.lower()
+
+    # Standort & PLZ
+    location = ""
+    postal_code = ""
+    loc_el = soup.find(id="viewad-locality")
+    if loc_el:
+        location = loc_el.get_text(" ", strip=True)
+        m_plz = re.search(r"\b(\d{5})\b", location)
+        if m_plz:
+            postal_code = m_plz.group(1)
+
+    # Versand
+    shipping_el = soup.select_one(".boxedarticle--details--shipping")
+    shipping_text = shipping_el.get_text(" ", strip=True).lower() if shipping_el else ""
+    shipping_possible = ("versand" in shipping_text) and ("nur abholung" not in shipping_text)
+
+    # Kategorien (Breadcrumbs)
+    categories = []
+    for c_el in soup.select(".breadcrump-link"):
+        c_txt = c_el.get_text(" ", strip=True)
+        if c_txt and c_txt.lower() not in ("kleinanzeigen", "alle kategorien") and c_txt not in categories:
+            categories.append(c_txt)
+
+    # Strukturierte Details (#viewad-details)
+    details: Dict[str, str] = {}
+    details_box = soup.find(id="viewad-details")
+    if details_box:
+        for li in details_box.select("li.addetailslist--detail"):
+            val_el = li.select_one(".addetailslist--detail--value")
+            if val_el:
+                val = val_el.get_text(" ", strip=True)
+                full_li = li.get_text(" ", strip=True)
+                key = full_li.replace(val, "").strip().rstrip(":")
+                if key and val:
+                    details[key] = val
+
+    # Ausstattung / Features (#viewad-configuration)
+    features = []
+    conf_box = soup.find(id="viewad-configuration")
+    if conf_box:
+        for tag in conf_box.select(".checktag"):
+            ft = tag.get_text(" ", strip=True)
+            if ft and ft not in features:
+                features.append(ft)
+
+    # Verkäufer-Infos
+    seller = _extract_seller_info(soup)
+
+    # Aufrufe (falls im HTML vorhanden)
+    views_count = ""
+    views_el = soup.find(id="viewad-cntr-num")
+    if views_el:
+        views_count = views_el.get_text(strip=True)
+
+    # Ad-ID aus URL oder DOM
+    ad_id = ""
+    m_id = re.search(r"/(\d+)(?:-\d+-\d+)?/?$", ad_url or "")
+    if m_id:
+        ad_id = m_id.group(1)
+
+    return {
+        "ad_id": ad_id,
+        "title": title,
+        "price_text": price_text,
+        "price_num": price_num,
+        "negotiable": negotiable,
+        "location": location,
+        "postal_code": postal_code,
+        "shipping_possible": shipping_possible,
+        "categories": categories,
+        "details": details,
+        "features": features,
+        "seller": seller,
+        "views_count": views_count,
+    }
+
+
 def fetch_ad_details_extended(
     ad_url: str,
     headers: Dict[str, str],
     session: Optional[requests.Session] = None
 ) -> Dict[str, Any]:
-    """Ruft die Detailseite einer Anzeige ab inkl. Online-/Reserviert-Status."""
+    """Ruft die Detailseite einer Anzeige ab inkl. Online-/Reserviert-Status und strukturierter Zusatzdaten."""
+    empty_res = {
+        "description": "",
+        "images": [],
+        "published_date": "",
+        "is_online": None,
+        "is_reserved": False,
+        "reason": "",
+        "title": "",
+        "price_text": "",
+        "price_num": None,
+        "negotiable": False,
+        "location": "",
+        "postal_code": "",
+        "shipping_possible": False,
+        "categories": [],
+        "details": {},
+        "features": [],
+        "seller": {},
+        "views_count": "",
+    }
     try:
         time.sleep(random.uniform(0.1, 0.25))  # Kurze Pause
         client = session or requests
@@ -257,12 +560,10 @@ def fetch_ad_details_extended(
         status_info = _analyze_ad_page_status(resp, platform="kleinanzeigen")
         if status_info["is_online"] is False or resp.status_code != 200:
             return {
-                "description": "",
-                "images": [],
-                "published_date": "",
+                **empty_res,
                 "is_online": status_info["is_online"],
                 "is_reserved": status_info["is_reserved"],
-                "reason": status_info["reason"]
+                "reason": status_info["reason"],
             }
 
         soup = BeautifulSoup(resp.text, "html.parser")
@@ -295,24 +596,36 @@ def fetch_ad_details_extended(
             if date_span:
                 published_date = date_span.get_text(strip=True)
 
+        rich = _extract_ad_rich_fields(soup, ad_url=resp.url or ad_url)
+
+        # Optionaler leichtgewichtiger Views-Abruf (falls nicht direkt im HTML)
+        if not rich["views_count"] and rich["ad_id"]:
+            try:
+                v_resp = client.get(
+                    f"{BASE_URL}/s-vac-inc-get.json?adId={rich['ad_id']}",
+                    headers={**headers, "Accept": "application/json"},
+                    timeout=3
+                )
+                if v_resp.status_code == 200:
+                    v_data = v_resp.json()
+                    if isinstance(v_data, dict) and v_data.get("numVisits") is not None:
+                        rich["views_count"] = str(v_data["numVisits"])
+            except Exception:
+                pass
+
         return {
+            **empty_res,
+            **rich,
             "description": full_description,
             "images": image_urls,
             "published_date": published_date,
             "is_online": status_info["is_online"],
             "is_reserved": status_info["is_reserved"],
-            "reason": status_info["reason"]
+            "reason": status_info["reason"],
         }
     except Exception as e:
         logger.warning(f"Fehler beim Laden der Detailseite {ad_url}: {e}")
-        return {
-            "description": "",
-            "images": [],
-            "published_date": "",
-            "is_online": None,
-            "is_reserved": False,
-            "reason": str(e)
-        }
+        return {**empty_res, "reason": str(e)}
 
 
 def fetch_ad_details(
@@ -886,4 +1199,207 @@ def scrape_search(
         on_progress(100, f"Suchlauf abgeschlossen: {len(all_matched)} Treffer gefunden.", len(all_matched), len(all_matched))
 
     return list(all_matched.values())
+
+
+# --- Beispielanzeigen analysieren -> Suchauftrag automatisch befüllen ---
+
+_EXAMPLE_STOPWORDS = {
+    "und", "oder", "mit", "für", "fuer", "von", "aus", "der", "die", "das", "ein", "eine",
+    "einen", "einem", "einer", "in", "im", "am", "an", "auf", "zu", "zum", "zur", "bei",
+    "wie", "neu", "neuwertig", "top", "sehr", "gut", "guter", "gute", "gutes", "zustand",
+    "verkaufe", "biete", "suche", "abzugeben", "inkl", "inklusive", "ovp", "original",
+    "gebraucht", "funktioniert", "funktionsfähig", "funktionstüchtig", "vb", "festpreis",
+    "preis", "versand", "abholung", "nur", "auch", "noch", "ohne", "sehr", "schöne",
+    "schöner", "schönes", "super", "toll", "tolle", "rar", "selten", "komplett", "set",
+    "stück", "stk", "ca", "euro", "eur", "anzeige", "artikel", "ware", "privat", "garantie",
+    "rechnung", "kauf", "gekauft", "wenig", "genutzt", "benutzt", "kaum", "fast"
+}
+
+
+def analyze_example_ads(
+    urls: List[str],
+    ai_settings: Optional[Dict[str, str]] = None
+) -> Dict[str, Any]:
+    """
+    Lädt eine oder mehrere Beispielanzeigen (Kleinanzeigen-Links) und extrahiert daraus
+    einen fertigen Vorschlag für einen Suchauftrag (Name, Such- & Ausschlussbegriffe,
+    Preisrahmen, Versandoption, PLZ). Nutzt konfigurierte KI falls vorhanden, sonst Heuristik.
+    """
+    clean_urls = []
+    for u in (urls or []):
+        u = str(u).strip()
+        if u and u.startswith("http") and u not in clean_urls:
+            clean_urls.append(u)
+    clean_urls = clean_urls[:5]
+
+    if not clean_urls:
+        return {"success": False, "error": "Bitte mindestens einen gültigen Kleinanzeigen-Link angeben."}
+
+    session = requests.Session()
+    session.headers.update(DEFAULT_HEADERS)
+    fetched_ads = []
+
+    for u in clean_urls:
+        det = fetch_ad_details_extended(u, DEFAULT_HEADERS, session=session)
+        if det.get("title") or det.get("description"):
+            fetched_ads.append({**det, "url": u})
+
+    if not fetched_ads:
+        return {
+            "success": False,
+            "error": "Die angegebenen Beispielanzeigen konnten nicht geladen werden (evtl. gelöscht oder ungültiger Link)."
+        }
+
+    prices = [a["price_num"] for a in fetched_ads if a.get("price_num") is not None and a["price_num"] > 0]
+    min_price = max(0, int(round((min(prices) * 0.65) / 5.0) * 5)) if prices else None
+    max_price = int(round((max(prices) * 1.25) / 5.0) * 5) if prices else None
+    if min_price is not None and max_price is not None and max_price <= min_price:
+        max_price = min_price + 20
+
+    all_shipping = all(a.get("shipping_possible") for a in fetched_ads)
+    shipping_type = "all"
+
+    # 1. Optional: KI-gestützte Extraktion wenn Provider konfiguriert
+    ai_settings = ai_settings or {}
+    provider = (ai_settings.get("ai_provider") or "").strip().lower()
+    api_key = (ai_settings.get("ai_api_key") or "").strip()
+    if provider and provider not in ("heuristic", "none", "aus") and (api_key or provider == "ollama"):
+        try:
+            from app.ai_engine import call_llm_api
+            ads_summary = []
+            for idx, ad in enumerate(fetched_ads, 1):
+                ads_summary.append(
+                    f"Anzeige {idx}:\n"
+                    f"- Titel: {ad.get('title', '')}\n"
+                    f"- Preis: {ad.get('price_text', '')}\n"
+                    f"- Kategorien: {', '.join(ad.get('categories') or [])}\n"
+                    f"- Details: {json.dumps(ad.get('details') or {}, ensure_ascii=False)}\n"
+                    f"- Beschreibung: {(ad.get('description') or '')[:350]}"
+                )
+            prompt = (
+                "Analysiere folgende Beispielanzeigen und erstelle optimale Suchkriterien für KleinanzeigenRadar.\n"
+                "Alle 'include'-Begriffe werden mit UND verknüpft; innerhalb eines Begriffs ist ODER mit '|' möglich, "
+                "und '*' dient als Wildcard für Wortteile (z. B. *16*GB).\n"
+                "Antworte AUSSCHLIESSLICH mit gültigem JSON im Format:\n"
+                '{"name": "Kurzer Suchname", "terms": [{"text": "Begriff1", "type": "include"}, {"text": "defekt | bastler", "type": "exclude"}], '
+                '"min_price": 100, "max_price": 300}\n\n'
+                + "\n\n".join(ads_summary)
+            )
+            llm_out = call_llm_api(
+                provider=provider,
+                api_key=api_key,
+                model=ai_settings.get("ai_model", ""),
+                prompt=prompt,
+                system_prompt="Du extrahierst präzise Suchkriterien für Kleinanzeigen als reines JSON ohne Markdown.",
+                ollama_url=ai_settings.get("ai_ollama_url", "http://localhost:11434")
+            )
+            if llm_out:
+                m_json = re.search(r"\{.*\}", llm_out, re.DOTALL)
+                if m_json:
+                    parsed = json.loads(m_json.group(0))
+                    if isinstance(parsed.get("terms"), list) and parsed["terms"]:
+                        return {
+                            "success": True,
+                            "source": provider,
+                            "analyzed_count": len(fetched_ads),
+                            "name": parsed.get("name") or fetched_ads[0].get("title", "Neuer Suchauftrag")[:50],
+                            "terms": parsed["terms"][:8],
+                            "min_price": parsed.get("min_price", min_price),
+                            "max_price": parsed.get("max_price", max_price),
+                            "shipping_type": shipping_type,
+                            "examples": [{"title": a.get("title"), "price": a.get("price_text"), "categories": a.get("categories", [])} for a in fetched_ads]
+                        }
+        except Exception as e_llm:
+            logger.warning(f"KI-Analyse für Beispielanzeigen fehlgeschlagen, nutze Heuristik: {e_llm}")
+
+    # 2. Robuste Heuristik (funktioniert immer ohne API-Key)
+    from collections import Counter
+    doc_freq: Counter = Counter()
+    total_freq: Counter = Counter()
+    original_case: Dict[str, str] = {}
+
+    priority_detail_keys = ("marke", "hersteller", "modell", "typ", "art", "größe", "groesse", "farbe")
+    detail_terms = []
+
+    for ad in fetched_ads:
+        seen_in_ad = set()
+        raw_tokens = re.findall(r"[A-Za-zÄÖÜäöüß0-9]+(?:-[A-Za-zÄÖÜäöüß0-9]+)?", ad.get("title") or "")
+        for tok in raw_tokens:
+            low = tok.lower()
+            if len(low) < 2 or low in _EXAMPLE_STOPWORDS:
+                continue
+            if low.isdigit() and len(low) < 3:
+                continue
+            if low not in original_case:
+                original_case[low] = tok
+            total_freq[low] += 1
+            if low not in seen_in_ad:
+                seen_in_ad.add(low)
+                doc_freq[low] += 1
+
+        for dk, dv in (ad.get("details") or {}).items():
+            if any(pk in dk.lower() for pk in priority_detail_keys):
+                dv_clean = dv.strip()
+                if dv_clean and dv_clean.lower() not in _EXAMPLE_STOPWORDS and len(dv_clean) <= 30:
+                    detail_terms.append(dv_clean)
+
+    terms: List[Dict[str, str]] = []
+    added_low = set()
+
+    if len(fetched_ads) > 1:
+        # Gemeinsame Begriffe über mindestens 50 % der Beispielanzeigen
+        min_docs = max(2, (len(fetched_ads) + 1) // 2)
+        common = [w for w, cnt in doc_freq.most_common() if cnt >= min_docs]
+        for w in common[:4]:
+            terms.append({"text": original_case[w], "type": "include"})
+            added_low.add(w)
+
+        # Falls keine gemeinsamen Wörter gefunden: häufigste Varianten per ODER (|) bündeln
+        if not terms:
+            top_alts = [original_case[w] for w, _ in total_freq.most_common(3)]
+            if top_alts:
+                terms.append({"text": " | ".join(top_alts), "type": "include"})
+    else:
+        # Einzelne Beispielanzeige: Top 2-3 aussagekräftige Begriffe aus Titel + Details
+        for w, _ in total_freq.most_common(3):
+            terms.append({"text": original_case[w], "type": "include"})
+            added_low.add(w)
+        for dt in detail_terms:
+            if dt.lower() not in added_low and len(terms) < 4:
+                if not any(dt.lower() in t_item["text"].lower() for t_item in terms):
+                    terms.append({"text": dt, "type": "include"})
+                    added_low.add(dt.lower())
+
+    # Standard-Ausschluss ergänzen, sofern keine Beispielanzeige selbst defekt ist
+    all_titles_low = " ".join((a.get("title") or "").lower() for a in fetched_ads)
+    if "defekt" not in all_titles_low and "bastler" not in all_titles_low:
+        terms.append({"text": "*defekt* | bastler", "type": "exclude"})
+
+    # Suchname generieren
+    inc_texts = [t["text"] for t in terms if t["type"] == "include"]
+    if inc_texts:
+        suggested_name = " ".join(inc_texts[:3])[:60]
+    else:
+        suggested_name = (fetched_ads[0].get("title") or "Neuer Suchauftrag")[:60]
+
+    return {
+        "success": True,
+        "source": "heuristic",
+        "analyzed_count": len(fetched_ads),
+        "name": suggested_name,
+        "terms": terms,
+        "min_price": min_price,
+        "max_price": max_price,
+        "shipping_type": shipping_type,
+        "shipping_detected_all": all_shipping,
+        "examples": [
+            {
+                "title": a.get("title"),
+                "price": a.get("price_text"),
+                "categories": a.get("categories", []),
+                "details": a.get("details", {})
+            }
+            for a in fetched_ads
+        ]
+    }
 

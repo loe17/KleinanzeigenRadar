@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-0.5.0-86b817.svg" alt="Version 0.5.0">
+  <img src="https://img.shields.io/badge/Version-0.5.1-86b817.svg" alt="Version 0.5.1">
   <img src="https://img.shields.io/badge/Plattformen-Kleinanzeigen%20%7C%20Facebook%20Marketplace-blue.svg" alt="Kleinanzeigen & Facebook">
   <img src="https://img.shields.io/badge/KI%20Assistent-Gemini%20%7C%20DeepSeek%20%7C%20Claude%20%7C%20OpenAI-purple.svg" alt="AI Negotiation">
   <img src="https://img.shields.io/badge/Domain-kleinanzeigenradar.local-purple.svg" alt="Local Domain">
@@ -137,7 +137,7 @@ Das Skript stoppt alle Dienste oder Container sauber und fragt dich, ob deine bi
 ```text
 KleinanzeigenRadar/
 ├── app/
-│   ├── config.py           # Konfiguration, Pfade & Version 0.5.0
+│   ├── config.py           # Konfiguration, Pfade & Version 0.5.1
 │   ├── database.py         # Schnelle SQLite-Datenbank, Preisverlauf, Notizen & Score-Cache
 │   ├── network_utils.py    # Automatische Suche nach freien Ports & IPs
 │   ├── ssl_cert.py         # Automatische SSL-Zertifikatsgenerierung (HTTPS)

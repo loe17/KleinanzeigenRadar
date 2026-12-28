@@ -171,6 +171,16 @@
             <div><span data-i18n="lbl_last_checked">Zuletzt geprüft:</span> <b id="s-last-run-text" style="color: var(--text-main);">-</b></div>
           </div>
 
+          <!-- Beispielanzeigen -> Suchauftrag automatisch befüllen -->
+          <div style="background: rgba(134, 184, 23, 0.06); border: 1px dashed rgba(134, 184, 23, 0.45); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+              <label class="form-label" style="margin-bottom: 0; font-size: 12.5px;" data-i18n="lbl_example_ads">Beispielanzeigen (optional – Links zum automatischen Befüllen)</label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-analyze-examples" data-i18n="btn_analyze_examples">Suchauftrag automatisch befüllen</button>
+            </div>
+            <textarea class="form-control" id="s-example-urls" rows="2" placeholder="Einen oder mehrere Kleinanzeigen-Links einfügen (einer pro Zeile)..." style="font-size: 12px; resize: vertical;"></textarea>
+            <div id="example-analyze-status" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 4px; display: none;"></div>
+          </div>
+
           <div class="form-group">
             <label class="form-label" data-i18n="lbl_search_name">Name des Suchauftrags *</label>
             <input type="text" class="form-control" id="s-name" placeholder="z. B. Dell Latitude & Lenovo T480" required>
@@ -251,6 +261,19 @@
                 <span data-i18n="btn_add_term">Hinzufügen</span>
               </button>
             </div>
+
+            <!-- Schnell-Buttons für Wortteile (*) & ODER (|) + Live-Klartext-Vorschau -->
+            <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-wildcard" style="font-size: 11.5px; padding: 3px 8px;" title="Wortteil-Suche (*...*) einfügen">
+                <code>*</code> <span data-i18n="btn_helper_wildcard">Wortteil (*)</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-insert-or" style="font-size: 11.5px; padding: 3px 8px;" title="ODER-Alternative (|) einfügen">
+                <code>|</code> <span data-i18n="btn_helper_or">ODER (|)</span>
+              </button>
+              <span style="font-size: 11.5px; color: var(--text-secondary);" data-i18n="hint_quick_helpers">Mehrere grüne Begriffe werden immer mit UND kombiniert.</span>
+            </div>
+            <div id="terms-readable-summary" style="font-size: 12px; color: var(--text-secondary); background: var(--bg-subtle); border-radius: var(--radius-sm); padding: 6px 10px; margin-top: 6px; line-height: 1.45; display: none;"></div>
+
             <div class="form-hint" data-i18n="hint_terms_section">Suchbegriffe (grün) werden gesucht. Tipp: Nutze Sternchen (*) wie *15* für Wortteile oder ODER (|) wie Laptop | Notebook. Klicke auf das (i) für viele clevere Beispiele.</div>
 
             <!-- Liste der hinterlegten Begriffe -->
@@ -336,16 +359,20 @@
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_radius">Umkreis in km</label>
-              <select class="form-control" id="s-radius" disabled title="Bitte zuerst eine Postleitzahl eingeben">
-                <option value="0" data-i18n="opt_radius_none">Keine Beschränkung</option>
-                <option value="5">5 km</option>
-                <option value="10">10 km</option>
-                <option value="20">20 km</option>
-                <option value="30">30 km</option>
-                <option value="50">50 km</option>
-                <option value="100">100 km</option>
-              </select>
-              <div class="form-hint" id="radius-hint" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 4px;" data-i18n="hint_radius_plz">Nur mit eingegebener PLZ aktiv.</div>
+              <input type="number" class="form-control" id="s-radius" min="0" max="1000" step="1" list="radius-presets" placeholder="z. B. 50 oder 367" disabled title="Bitte zuerst eine Postleitzahl eingeben">
+              <datalist id="radius-presets">
+                <option value="0" label="Keine Beschränkung"></option>
+                <option value="5" label="5 km"></option>
+                <option value="10" label="10 km"></option>
+                <option value="20" label="20 km"></option>
+                <option value="30" label="30 km"></option>
+                <option value="50" label="50 km"></option>
+                <option value="100" label="100 km"></option>
+                <option value="200" label="200 km"></option>
+                <option value="300" label="300 km"></option>
+                <option value="500" label="500 km"></option>
+              </datalist>
+              <div class="form-hint" id="radius-hint" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 4px;" data-i18n="hint_radius_plz">Nur mit eingegebener PLZ aktiv (auch freie Werte wie 367 km möglich).</div>
             </div>
           </div>
 
@@ -419,7 +446,12 @@
         <div style="display: flex; gap: 16px; font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; flex-wrap: wrap;">
           <span id="detail-location"></span>
           <span id="detail-online-duration"></span>
+          <span id="detail-views-count" style="display: none;"></span>
         </div>
+
+        <!-- Verkäufer-Infos & strukturierte Artikel-Details -->
+        <div id="detail-seller-box" style="display: none; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 12px; font-size: 12.5px;"></div>
+        <div id="detail-attributes-box" style="display: none; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 12px; font-size: 12.5px;"></div>
 
         <!-- KI-Deal-Score & Betrugs-Frühwarnung Cards -->
         <div class="ai-assessment-container" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px;">
@@ -616,6 +648,20 @@
 
           <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;">
 
+          <!-- Kleinanzeigen Chat-Sync Bereich -->
+          <div style="margin-bottom: 20px;">
+            <h3 style="font-size: 14px; font-weight: 600; margin-bottom: 8px; color: #86b817; display: flex; align-items: center; gap: 6px;">
+              <span data-i18n="sec_kleinanzeigen_chat">Kleinanzeigen Konto &amp; Chat-Sync</span>
+            </h3>
+            <div class="form-group">
+              <label class="form-label" data-i18n="lbl_ka_cookie">Kleinanzeigen Session-Cookie (optional, für direkten Chat &amp; KI-Autopilot)</label>
+              <input type="password" class="form-control" id="cfg-ka-cookie" placeholder="Cookie-Header aus dem Browser (z. B. JSESSIONID=...; ...)">
+              <div class="form-hint" data-i18n="hint_ka_cookie">Ermöglicht das direkte Senden &amp; Synchronisieren von Nachrichten an Verkäufer auf Kleinanzeigen.</div>
+            </div>
+          </div>
+
+          <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;">
+
           <!-- Facebook Marketplace Bereich -->
           <div style="margin-bottom: 20px;">
             <h3 style="font-size: 14px; font-weight: 600; margin-bottom: 8px; color: #1877f2; display: flex; align-items: center; gap: 6px;">
@@ -730,19 +776,19 @@
     </div>
   </div>
 
-  <!-- MODAL: KI-Verhandlungsassistent -->
+  <!-- MODAL: Verkäufer-Chat & KI-Verhandlungsassistent -->
   <div class="modal-overlay" id="modal-negotiation">
     <div class="modal-box modal-box-large">
       <div class="modal-header">
         <div style="flex: 1; overflow: hidden; padding-right: 12px;">
-          <h2 data-i18n="modal_negotiation_title">KI-Verhandlungsassistent</h2>
+          <h2 data-i18n="modal_negotiation_title">Verkäufer-Chat &amp; KI-Verhandlung</h2>
           <span style="font-size: 12.5px; color: var(--text-secondary);" id="neg-ad-title"></span>
         </div>
         <button class="btn-icon-tiny" data-close-modal="modal-negotiation" id="btn-close-neg-modal"></button>
       </div>
       <div class="modal-body">
         
-        <div class="form-row" style="background: var(--bg-subtle); padding: 12px; border-radius: var(--radius-md); margin-bottom: 14px;">
+        <div class="form-row" style="background: var(--bg-subtle); padding: 12px; border-radius: var(--radius-md); margin-bottom: 12px;">
           <div class="form-group" style="flex: 1;">
             <label class="form-label" data-i18n="lbl_target_price">Dein Ziel- / Wunschpreis (€)</label>
             <input type="number" class="form-control" id="neg-target-price" placeholder="z. B. 120">
@@ -758,10 +804,32 @@
           </div>
         </div>
 
-        <div class="form-group" style="margin-bottom: 14px;">
+        <div class="form-group" style="margin-bottom: 12px;">
           <label class="form-label" data-i18n="lbl_stop_condition">Wann soll die KI aufhören zu verhandeln? (Abbruchkriterium)</label>
           <input type="text" class="form-control" id="neg-stop-condition" placeholder="z. B. Wenn Verkäufer unter 140€ ablehnt oder Festpreis sagt">
           <div class="form-hint" data-i18n="hint_stop_condition">Die KI beendet die Verhandlung höflich, sobald das Kriterium oder dein Zielpreis erreicht ist.</div>
+        </div>
+
+        <!-- KI-Autopilot & Synchronisation -->
+        <div id="neg-autopilot-box" style="background: rgba(124, 58, 237, 0.06); border: 1px solid rgba(124, 58, 237, 0.25); border-radius: var(--radius-md); padding: 10px 12px; margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+            <label class="form-check" style="margin: 0; font-weight: 600; font-size: 12.5px;">
+              <input type="checkbox" id="neg-autopilot-enabled">
+              <span data-i18n="chk_autopilot_enabled">KI-Autopilot für dieses Inserat aktivieren</span>
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-chat" data-i18n="btn_sync_chat">Chat synchronisieren</button>
+          </div>
+          <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px;">
+            <label class="form-check" style="margin: 0;">
+              <input type="checkbox" id="neg-autopilot-confirm" checked>
+              <span data-i18n="chk_autopilot_confirm">Vor dem Senden erst bestätigen (Entwurf)</span>
+            </label>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span data-i18n="lbl_autopilot_max">Max. Nachrichten:</span>
+              <input type="number" class="form-control" id="neg-autopilot-max" value="5" min="1" max="20" style="width: 64px; padding: 3px 6px; font-size: 12px;">
+            </div>
+          </div>
+          <div id="neg-sync-hint" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 6px;"></div>
         </div>
 
         <!-- Bisheriger Gesprächsverlauf -->
@@ -770,19 +838,22 @@
           <!-- Nachrichten-Bubbles -->
         </div>
 
-        <!-- Antwort des Verkäufers einfügen -->
-        <div class="form-group" style="margin-top: 14px;">
-          <label class="form-label" data-i18n="lbl_seller_reply">Antwort des Verkäufers eingeben (optional):</label>
+        <!-- Antwort des Verkäufers manuell einfügen (falls kein Sync) -->
+        <div class="form-group" style="margin-top: 12px;">
+          <label class="form-label" data-i18n="lbl_seller_reply">Antwort des Verkäufers eingeben (optional, für manuelle KI-Antwort):</label>
           <textarea class="form-control" id="neg-seller-input" rows="2" placeholder="Nachricht des Verkäufers hier hineinkopieren..."></textarea>
         </div>
 
-        <!-- Vorschlag der KI -->
-        <div id="neg-suggestion-box" style="margin-top: 14px; background: rgba(134, 184, 23, 0.08); border: 1px solid rgba(134, 184, 23, 0.3); border-radius: var(--radius-md); padding: 12px; display: none;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <span style="font-weight: 600; font-size: 13px; color: var(--primary);" id="neg-strategy-text">Empfohlene Nachricht:</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-neg-reply" data-i18n="btn_copy_text">Text kopieren</button>
+        <!-- Eigene Nachricht / KI-Vorschlag direkt senden -->
+        <div id="neg-suggestion-box" style="margin-top: 12px; background: rgba(134, 184, 23, 0.08); border: 1px solid rgba(134, 184, 23, 0.3); border-radius: var(--radius-md); padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+            <span style="font-weight: 600; font-size: 13px; color: var(--primary);" id="neg-strategy-text" data-i18n="lbl_compose_message">Nachricht an Verkäufer:</span>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-neg-reply" data-i18n="btn_copy_text">Text kopieren</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-send-chat-direct" data-i18n="btn_send_to_seller">Direkt senden</button>
+            </div>
           </div>
-          <div id="neg-reply-text" style="font-size: 13.5px; line-height: 1.5; white-space: pre-wrap;"></div>
+          <textarea class="form-control" id="neg-reply-text" rows="3" placeholder="Nachricht schreiben oder unten von der KI vorschlagen lassen..." style="font-size: 13px; resize: vertical;"></textarea>
         </div>
 
       </div>
@@ -790,7 +861,7 @@
         <button type="button" class="btn btn-secondary" data-close-modal="modal-negotiation" data-i18n="btn_close">Schließen</button>
         <button type="button" class="btn btn-primary" id="btn-generate-neg-step">
           <span class="icon-wrap" id="icon-neg-send"></span>
-          <span data-i18n="btn_generate_step">Nächste Nachricht vorschlagen</span>
+          <span data-i18n="btn_generate_step">KI-Nachricht vorschlagen</span>
         </button>
       </div>
     </div>
