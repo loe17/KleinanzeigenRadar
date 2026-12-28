@@ -17,6 +17,54 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.kleinanzeigen.de"
 
+SUPPORTED_COUNTRIES: Dict[str, Dict[str, Any]] = {
+    "DE": {"name": "Deutschland", "fb_slug": "berlin", "markers": ["deutschland", "germany"]},
+    "AT": {"name": "Österreich", "fb_slug": "vienna", "markers": ["österreich", "oesterreich", "austria", "wien", "graz", "linz", "salzburg", "innsbruck", "klagenfurt"]},
+    "CH": {"name": "Schweiz", "fb_slug": "zurich", "markers": ["schweiz", "switzerland", "zürich", "zurich", "basel", "bern", "genf", "luzern", "st. gallen"]},
+    "NL": {"name": "Niederlande", "fb_slug": "amsterdam", "markers": ["niederlande", "netherlands", "holland", "amsterdam", "rotterdam", "utrecht", "eindhoven"]},
+    "BE": {"name": "Belgien", "fb_slug": "brussels", "markers": ["belgien", "belgium", "brüssel", "brussels", "antwerpen", "gent"]},
+    "LU": {"name": "Luxemburg", "fb_slug": "luxembourg", "markers": ["luxemburg", "luxembourg"]},
+    "FR": {"name": "Frankreich", "fb_slug": "paris", "markers": ["frankreich", "france", "paris", "straßburg", "strasbourg", "lyon", "metz"]},
+    "PL": {"name": "Polen", "fb_slug": "warsaw", "markers": ["polen", "poland", "warschau", "warsaw", "breslau", "wroclaw", "stettin", "szczecin", "posen"]},
+    "CZ": {"name": "Tschechien", "fb_slug": "prague", "markers": ["tschechien", "czech", "prag", "prague", "pilsen", "brünn"]},
+    "DK": {"name": "Dänemark", "fb_slug": "copenhagen", "markers": ["dänemark", "daenemark", "denmark", "kopenhagen", "copenhagen", "aarhus"]},
+    "IT": {"name": "Italien", "fb_slug": "milan", "markers": ["italien", "italy", "mailand", "milan", "bozen", "rom", "turin"]},
+}
+
+
+def detect_ad_country(location: str, default_country: str = "DE") -> str:
+    """Erkennt das Land einer Anzeige anhand des Standort-Strings (Standard: DE)."""
+    if not location:
+        return default_country
+    loc_low = location.lower().strip()
+
+    # Länder-Präfixe bei Postleitzahlen (z. B. A-1010, CH-8000, NL-1012, PL-00-001)
+    prefix_map = {
+        "a-": "AT", "at-": "AT",
+        "ch-": "CH",
+        "nl-": "NL",
+        "be-": "BE",
+        "lu-": "LU", "l-": "LU",
+        "fr-": "FR", "f-": "FR",
+        "pl-": "PL",
+        "cz-": "CZ",
+        "dk-": "DK",
+        "it-": "IT", "i-": "IT",
+        "de-": "DE", "d-": "DE",
+    }
+    for pfx, code in prefix_map.items():
+        if re.search(rf"(?:^|\s){re.escape(pfx)}\d", loc_low):
+            return code
+
+    for code, cfg in SUPPORTED_COUNTRIES.items():
+        if code == "DE":
+            continue
+        for marker in cfg["markers"]:
+            if re.search(rf"\b{re.escape(marker)}\b", loc_low):
+                return code
+
+    return default_country
+
 DEFAULT_HEADERS = {
     "User-Agent": DEFAULT_USER_AGENT,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -951,11 +999,13 @@ def scrape_search(
     total_queries = len(search_queries)
     platform_mode = (search.get("platform") or "both").lower()
     exclude_wanted = bool(search.get("exclude_wanted", False))
+    allowed_countries = [str(c).strip().upper() for c in (search.get("countries") or ["DE"]) if str(c).strip()] or ["DE"]
     max_pages = max(1, min(10, int(search.get("max_pages") or 2)))
     http_session = requests.Session()
     http_session.headers.update(DEFAULT_HEADERS)
 
-    if platform_mode in ("kleinanzeigen", "both"):
+    # Kleinanzeigen.de abfragen, wenn DE ausgewählt ist (oder eine deutsche PLZ angegeben wurde)
+    if platform_mode in ("kleinanzeigen", "both") and ("DE" in allowed_countries or bool((search.get("postal_code") or "").strip())):
         for q_idx, query_term in enumerate(search_queries, 1):
             parsed_items = []
             for page_num in range(1, max_pages + 1):
@@ -1014,6 +1064,11 @@ def scrape_search(
                         continue
                     if max_p is not None and str(max_p).strip() != "" and num_p > float(max_p):
                         continue
+
+                # Länder-Filter prüfen
+                detected_country = detect_ad_country(ad.get("location", ""), default_country="DE")
+                if detected_country not in allowed_countries:
+                    continue
 
                 # Versand-Filter
                 shipping_pref = search.get("shipping_type", "all")
@@ -1098,7 +1153,8 @@ def scrape_search(
                     "status": "new",
                     "search_name": search.get("name"),
                     "published_date": published_date,
-                    "is_reserved": is_reserved
+                    "is_reserved": is_reserved,
+                    "country": detected_country
                 }
                 all_matched[adid] = ad_item
 
@@ -1112,78 +1168,83 @@ def scrape_search(
             if len(search_queries) > 1:
                 time.sleep(random.uniform(0.35, 0.75))
 
-    # Facebook Marketplace Suche
+    # Facebook Marketplace Suche (für jedes ausgewählte Suchland)
     if platform_mode in ("facebook", "both"):
         if on_progress:
-            on_progress(80, f"Durchsuche Facebook Marketplace für '{search.get('name')}'...", len(all_matched), 0)
+            on_progress(80, f"Durchsuche Facebook Marketplace ({', '.join(allowed_countries)}) für '{search.get('name')}'...", len(all_matched), 0)
         fb_cookie = get_setting("facebook_session_cookie", "")
-        for q_idx, query_term in enumerate(search_queries, 1):
-            try:
-                fb_items = scrape_facebook_marketplace(
-                    query=query_term,
-                    min_price=search.get("min_price"),
-                    max_price=search.get("max_price"),
-                    postal_code=search.get("postal_code", ""),
-                    session_cookie=fb_cookie,
-                    max_items=30
-                )
-                logger.info(f"Facebook Marketplace lieferte {len(fb_items)} Inserate für '{query_term}'")
-                for fb_ad in fb_items:
-                    raw_fbid = str(fb_ad["adid"])
-                    adid = raw_fbid if raw_fbid.startswith("fb_") else f"fb_{raw_fbid}"
-                    if adid in all_matched:
-                        continue
-
-                    # Preis-Filter
-                    min_p = search.get("min_price")
-                    max_p = search.get("max_price")
-                    num_p = fb_ad.get("numeric_price")
-                    if num_p is not None:
-                        if min_p is not None and str(min_p).strip() != "" and num_p < float(min_p):
-                            continue
-                        if max_p is not None and str(max_p).strip() != "" and num_p > float(max_p):
-                            continue
-
-                    # Keyword-Filter
-                    is_match, reason = matches_keywords(
-                        search_criteria=search,
-                        title=fb_ad["title"],
-                        description=fb_ad.get("description", ""),
-                        ocr_text="",
-                        matched_term=query_term
+        for country_code in allowed_countries:
+            country_cfg = SUPPORTED_COUNTRIES.get(country_code, {"name": country_code, "fb_slug": "category"})
+            fb_slug = country_cfg["fb_slug"]
+            for q_idx, query_term in enumerate(search_queries, 1):
+                try:
+                    fb_items = scrape_facebook_marketplace(
+                        query=query_term,
+                        min_price=search.get("min_price"),
+                        max_price=search.get("max_price"),
+                        postal_code=search.get("postal_code", "") if country_code == "DE" else "",
+                        session_cookie=fb_cookie,
+                        max_items=30,
+                        location_slug=fb_slug
                     )
-                    if not is_match:
-                        continue
+                    logger.info(f"Facebook Marketplace ({country_code}) lieferte {len(fb_items)} Inserate für '{query_term}'")
+                    for fb_ad in fb_items:
+                        raw_fbid = str(fb_ad["adid"])
+                        adid = raw_fbid if raw_fbid.startswith("fb_") else f"fb_{raw_fbid}"
+                        if adid in all_matched:
+                            continue
 
-                    all_imgs = fb_ad.get("images") or ([fb_ad["thumbnail"]] if fb_ad.get("thumbnail") else [])
-                    ad_item = {
-                        "search_id": search["id"],
-                        "kleinanzeigen_id": str(adid),
-                        "platform": "facebook",
-                        "title": fb_ad["title"],
-                        "price": fb_ad["price_text"],
-                        "price_num": fb_ad["numeric_price"],
-                        "location": fb_ad.get("location", ""),
-                        "shipping_possible": False,
-                        "url": fb_ad["url"],
-                        "thumbnail_url": fb_ad.get("thumbnail") or (all_imgs[0] if all_imgs else ""),
-                        "images": all_imgs,
-                        "description": fb_ad.get("description", ""),
-                        "ocr_text": "",
-                        "match_reason": reason,
-                        "status": "new",
-                        "search_name": search.get("name"),
-                        "published_date": ""
-                    }
-                    all_matched[adid] = ad_item
+                        # Preis-Filter
+                        min_p = search.get("min_price")
+                        max_p = search.get("max_price")
+                        num_p = fb_ad.get("numeric_price")
+                        if num_p is not None:
+                            if min_p is not None and str(min_p).strip() != "" and num_p < float(min_p):
+                                continue
+                            if max_p is not None and str(max_p).strip() != "" and num_p > float(max_p):
+                                continue
 
-                    if on_ad_found:
-                        try:
-                            on_ad_found(ad_item)
-                        except Exception as e_cb:
-                            logger.warning(f"Fehler in on_ad_found Callback (Facebook): {e_cb}")
-            except Exception as efb:
-                logger.error(f"Fehler bei Facebook Marketplace Suche für '{query_term}': {efb}")
+                        # Keyword-Filter
+                        is_match, reason = matches_keywords(
+                            search_criteria=search,
+                            title=fb_ad["title"],
+                            description=fb_ad.get("description", ""),
+                            ocr_text="",
+                            matched_term=query_term
+                        )
+                        if not is_match:
+                            continue
+
+                        all_imgs = fb_ad.get("images") or ([fb_ad["thumbnail"]] if fb_ad.get("thumbnail") else [])
+                        ad_item = {
+                            "search_id": search["id"],
+                            "kleinanzeigen_id": str(adid),
+                            "platform": "facebook",
+                            "title": fb_ad["title"],
+                            "price": fb_ad["price_text"],
+                            "price_num": fb_ad["numeric_price"],
+                            "location": fb_ad.get("location") or country_cfg["name"],
+                            "shipping_possible": False,
+                            "url": fb_ad["url"],
+                            "thumbnail_url": fb_ad.get("thumbnail") or (all_imgs[0] if all_imgs else ""),
+                            "images": all_imgs,
+                            "description": fb_ad.get("description", ""),
+                            "ocr_text": "",
+                            "match_reason": reason,
+                            "status": "new",
+                            "search_name": search.get("name"),
+                            "published_date": "",
+                            "country": country_code
+                        }
+                        all_matched[adid] = ad_item
+
+                        if on_ad_found:
+                            try:
+                                on_ad_found(ad_item)
+                            except Exception as e_cb:
+                                logger.warning(f"Fehler in on_ad_found Callback (Facebook): {e_cb}")
+                except Exception as efb:
+                    logger.error(f"Fehler bei Facebook Marketplace Suche ({country_code}) für '{query_term}': {efb}")
 
     if on_progress:
         on_progress(100, f"Suchlauf abgeschlossen: {len(all_matched)} Treffer gefunden.", len(all_matched), len(all_matched))

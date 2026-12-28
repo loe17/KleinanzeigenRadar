@@ -62,16 +62,17 @@ def scrape_facebook_marketplace(
     max_price: Optional[float] = None,
     postal_code: str = "",
     session_cookie: str = "",
-    max_items: int = 30
+    max_items: int = 30,
+    location_slug: str = ""
 ) -> List[Dict[str, Any]]:
     """
     Sucht auf Facebook Marketplace nach Inseraten.
-    Unterstützt optional hinterlegte Session-Cookies zur Authentifizierung.
+    Unterstützt optional hinterlegte Session-Cookies und Länder-/Regions-Slugs.
     """
     if not query.strip():
         return []
 
-    url = build_fb_search_url(query=query, min_price=min_price, max_price=max_price)
+    url = build_fb_search_url(query=query, min_price=min_price, max_price=max_price, location_slug=location_slug)
     headers = dict(DEFAULT_FB_HEADERS)
     if session_cookie and session_cookie.strip():
         headers["Cookie"] = session_cookie.strip()

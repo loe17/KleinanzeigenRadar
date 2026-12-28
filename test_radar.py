@@ -557,10 +557,10 @@ class TestKleinanzeigenRadar(unittest.TestCase):
 
     def test_updater_module(self):
         from app.config import VERSION
-        self.assertEqual(VERSION, "0.5.2")
+        self.assertEqual(VERSION, "0.5.3")
         update_info = check_for_github_update()
         self.assertIn("current_version", update_info)
-        self.assertEqual(update_info["current_version"], "0.5.2")
+        self.assertEqual(update_info["current_version"], "0.5.3")
 
     def test_multi_pipe_or_syntax(self):
         search = {
@@ -1163,6 +1163,58 @@ class TestKleinanzeigenRadar(unittest.TestCase):
         update_search(s_id, {"name": "Wanted Test", "query": "K2 Plus", "exclude_wanted": False})
         self.assertEqual(get_search(s_id)["exclude_wanted"], 0)
         delete_search(s_id)
+
+    def test_multi_country_selection_and_detection(self):
+        from app.scraper import detect_ad_country
+        from app.database import recheck_existing_results_for_search
+
+        # 1. Standard ist nur Deutschland ["DE"]
+        s_def = create_search({"name": "Default Country", "query": "K2 Plus"})
+        self.assertEqual(get_search(s_def)["countries"], ["DE"])
+        delete_search(s_def)
+
+        # 2. Mehrere Länder speicherbar & aktualisierbar
+        s_multi = create_search({"name": "DACH Search", "query": "K2 Plus", "countries": ["DE", "AT", "CH"]})
+        self.assertEqual(get_search(s_multi)["countries"], ["DE", "AT", "CH"])
+
+        # 3. Ländererkennung anhand Standort
+        self.assertEqual(detect_ad_country("10115 Berlin"), "DE")
+        self.assertEqual(detect_ad_country("A-1010 Wien"), "AT")
+        self.assertEqual(detect_ad_country("8001 Zürich, Schweiz"), "CH")
+        self.assertEqual(detect_ad_country("NL-1012 Amsterdam"), "NL")
+        self.assertEqual(detect_ad_country("Warschau, Polen"), "PL")
+
+        # 4. Recheck entfernt Inserate aus abgewählten Ländern
+        pfx = f"ctry_{int(time.time()*1000)}"
+        save_result({
+            "search_id": s_multi,
+            "kleinanzeigen_id": f"{pfx}_de",
+            "title": "K2 Plus Berlin",
+            "price": "900 €",
+            "price_num": 900.0,
+            "url": f"https://www.kleinanzeigen.de/s-anzeige/de/{pfx}_de",
+            "country": "DE"
+        })
+        save_result({
+            "search_id": s_multi,
+            "kleinanzeigen_id": f"{pfx}_at",
+            "title": "K2 Plus Wien",
+            "price": "850 €",
+            "price_num": 850.0,
+            "url": f"https://www.facebook.com/marketplace/item/{pfx}_at/",
+            "platform": "facebook",
+            "country": "AT"
+        })
+        # Jetzt auf nur DE einschränken -> AT-Inserat wird bereinigt
+        update_search(s_multi, {"name": "DACH Search", "query": "K2 Plus", "countries": ["DE"]})
+        rec = recheck_existing_results_for_search(s_multi)
+        self.assertEqual(rec["kept"], 1)
+        self.assertEqual(rec["removed"], 1)
+        rem = get_results(search_id=s_multi)
+        self.assertEqual(len(rem), 1)
+        self.assertEqual(rem[0]["country"], "DE")
+
+        delete_search(s_multi)
 
 if __name__ == "__main__":
     unittest.main()

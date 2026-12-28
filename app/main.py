@@ -114,6 +114,7 @@ class SearchCreateUpdate(BaseModel):
     silent_initial_scan: Optional[bool] = True
     notify_price_drop: Optional[bool] = True
     exclude_wanted: Optional[bool] = True
+    countries: Optional[List[str]] = ["DE"]
 
 class StatusUpdate(BaseModel):
     status: str  # 'new', 'starred', 'dismissed', 'read'

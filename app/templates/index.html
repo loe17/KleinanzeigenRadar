@@ -378,6 +378,47 @@
             </div>
           </div>
 
+          <!-- Suchland / Länder (Mehrfachauswahl, Standard: nur Deutschland) -->
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label class="form-label" data-i18n="lbl_countries">Suchland / Länder (Mehrfachauswahl möglich)</label>
+            <div id="s-countries-container" style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="DE" checked style="margin: 0;"> 🇩🇪 Deutschland
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="AT" style="margin: 0;"> 🇦🇹 Österreich
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="CH" style="margin: 0;"> 🇨🇭 Schweiz
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="NL" style="margin: 0;"> 🇳🇱 Niederlande
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="BE" style="margin: 0;"> 🇧🇪 Belgien
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="LU" style="margin: 0;"> 🇱🇺 Luxemburg
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="FR" style="margin: 0;"> 🇫🇷 Frankreich
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="PL" style="margin: 0;"> 🇵🇱 Polen
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="CZ" style="margin: 0;"> 🇨🇿 Tschechien
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="DK" style="margin: 0;"> 🇩🇰 Dänemark
+              </label>
+              <label class="country-chip" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); cursor: pointer;">
+                <input type="checkbox" class="s-country-checkbox" value="IT" style="margin: 0;"> 🇮🇹 Italien
+              </label>
+            </div>
+            <div class="form-hint" data-i18n="hint_countries">Standardmäßig wird nur in Deutschland gesucht. Mehrere Länder können gleichzeitig ausgewählt werden.</div>
+          </div>
+
           <div class="form-row">
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_plz">Postleitzahl (optional)</label>

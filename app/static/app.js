@@ -397,12 +397,15 @@ function updateHeaderInfo() {
       const priceDesc = (s.min_price && s.max_price)
         ? `${s.min_price} € - ${s.max_price} €`
         : (s.max_price ? `bis ${s.max_price} €` : (s.min_price ? `ab ${s.min_price} €` : ""));
+      const countriesArr = Array.isArray(s.countries) && s.countries.length > 0 ? s.countries : ["DE"];
+      const countriesDesc = countriesArr.join(", ");
 
       document.getElementById("header-desc").innerHTML = `
         <span><b>${t('lbl_created_at')}</b> ${escapeHtml(created)}</span> &bull; 
         <span><b>${t('lbl_last_checked')}</b> ${escapeHtml(lastRun)}</span>
         ${termsDesc ? ` &bull; <span><b>Begriffe:</b> ${escapeHtml(termsDesc)}</span>` : ''}
         ${priceDesc ? ` &bull; <span><b>Preis:</b> ${escapeHtml(priceDesc)}</span>` : ''}
+        &bull; <span><b>Länder:</b> ${escapeHtml(countriesDesc)}</span>
       `;
 
       const fMin = document.getElementById("filter-min-price");
@@ -640,6 +643,7 @@ function renderResultsGrid() {
         <div class="result-card-body">
           <div class="result-tags">
             ${platformBadge}
+            ${r.country && r.country !== "DE" ? `<span class="tag" style="font-weight: 600;">${escapeHtml(r.country)}</span>` : ''}
             ${isOffline ? `<span class="tag" style="background: rgba(239, 68, 68, 0.15); color: #dc2626; border-color: rgba(239, 68, 68, 0.35); font-weight: 600;">${escapeHtml(t('badge_offline'))}</span>` : ''}
             ${!isOffline && isReserved ? `<span class="tag" style="background: rgba(245, 158, 11, 0.16); color: #b45309; border-color: rgba(245, 158, 11, 0.35); font-weight: 600;">${escapeHtml(t('badge_reserved'))}</span>` : ''}
             <span class="tag tag-highlight">${escapeHtml(r.search_name || 'Suche')}</span>
@@ -1379,6 +1383,18 @@ async function updateLiveCountPreview() {
   }
 }
 
+function getSelectedCountries() {
+  const checked = Array.from(document.querySelectorAll(".s-country-checkbox:checked")).map(cb => cb.value);
+  return checked.length > 0 ? checked : ["DE"];
+}
+
+function setSelectedCountries(countries) {
+  const set = new Set((Array.isArray(countries) && countries.length > 0 ? countries : ["DE"]).map(c => String(c).toUpperCase()));
+  document.querySelectorAll(".s-country-checkbox").forEach(cb => {
+    cb.checked = set.has(cb.value.toUpperCase());
+  });
+}
+
 function openSearchModal(searchData = null) {
   const form = document.getElementById("search-form");
   form.reset();
@@ -1428,6 +1444,7 @@ function openSearchModal(searchData = null) {
     if (priceDropEl) priceDropEl.checked = searchData.notify_price_drop !== undefined ? Boolean(searchData.notify_price_drop) : true;
     const excludeWantedEl = document.getElementById("s-exclude-wanted");
     if (excludeWantedEl) excludeWantedEl.checked = searchData.exclude_wanted !== undefined ? Boolean(searchData.exclude_wanted) : true;
+    setSelectedCountries(searchData.countries || ["DE"]);
   } else {
     document.getElementById("search-modal-title").innerText = t("modal_search_new_title");
     document.getElementById("search-id-input").value = "";
@@ -1450,6 +1467,7 @@ function openSearchModal(searchData = null) {
     if (priceDropEl) priceDropEl.checked = true;
     const excludeWantedEl = document.getElementById("s-exclude-wanted");
     if (excludeWantedEl) excludeWantedEl.checked = true;
+    setSelectedCountries(["DE"]);
   }
 
   const exUrlsEl = document.getElementById("s-example-urls");
@@ -1653,7 +1671,8 @@ async function handleSearchFormSubmit(e) {
     max_pages: document.getElementById("s-max-pages") ? (parseInt(document.getElementById("s-max-pages").value) || 2) : 2,
     silent_initial_scan: document.getElementById("s-silent-initial") ? document.getElementById("s-silent-initial").checked : true,
     notify_price_drop: document.getElementById("s-notify-price-drop") ? document.getElementById("s-notify-price-drop").checked : true,
-    exclude_wanted: document.getElementById("s-exclude-wanted") ? document.getElementById("s-exclude-wanted").checked : true
+    exclude_wanted: document.getElementById("s-exclude-wanted") ? document.getElementById("s-exclude-wanted").checked : true,
+    countries: getSelectedCountries()
   };
 
   try {

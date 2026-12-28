@@ -49,7 +49,8 @@ def init_db():
         max_pages INTEGER DEFAULT 2,
         silent_initial_scan INTEGER DEFAULT 1,
         notify_price_drop INTEGER DEFAULT 1,
-        exclude_wanted INTEGER DEFAULT 1
+        exclude_wanted INTEGER DEFAULT 1,
+        countries_json TEXT DEFAULT '["DE"]'
     );
     """)
 
@@ -68,6 +69,8 @@ def init_db():
         cursor.execute("ALTER TABLE searches ADD COLUMN notify_price_drop INTEGER DEFAULT 1")
     if "exclude_wanted" not in columns:
         cursor.execute("ALTER TABLE searches ADD COLUMN exclude_wanted INTEGER DEFAULT 1")
+    if "countries_json" not in columns:
+        cursor.execute("""ALTER TABLE searches ADD COLUMN countries_json TEXT DEFAULT '["DE"]'""")
 
     # Tabelle für gefundene Inserate (UNIQUE pro Suchauftrag + Inserat-ID)
     cursor.execute("""
@@ -152,6 +155,8 @@ def init_db():
         cursor.execute("ALTER TABLE results ADD COLUMN autopilot_max_messages INTEGER DEFAULT 5")
     if "kleinanzeigen_conversation_id" not in res_columns:
         cursor.execute("ALTER TABLE results ADD COLUMN kleinanzeigen_conversation_id TEXT DEFAULT ''")
+    if "country" not in res_columns:
+        cursor.execute("ALTER TABLE results ADD COLUMN country TEXT DEFAULT 'DE'")
 
     # Migration: Globales UNIQUE auf kleinanzeigen_id -> UNIQUE(search_id, kleinanzeigen_id)
     table_sql_row = cursor.execute(
@@ -346,6 +351,16 @@ def _enrich_search_dict(search_dict: Dict[str, Any]) -> Dict[str, Any]:
                     terms.append({"text": kw, "type": "include"})
 
     search_dict["terms"] = terms
+    raw_countries = search_dict.get("countries_json")
+    countries = ["DE"]
+    if raw_countries:
+        try:
+            parsed_c = json.loads(raw_countries)
+            if isinstance(parsed_c, list) and parsed_c:
+                countries = [str(c).strip().upper() for c in parsed_c if str(c).strip()] or ["DE"]
+        except Exception:
+            countries = ["DE"]
+    search_dict["countries"] = countries
     search_dict["created_at_formatted"] = format_datetime_str(search_dict.get("created_at"))
     search_dict["last_run_formatted"] = format_datetime_str(search_dict.get("last_run")) or "Noch nie geprüft"
     return search_dict
@@ -395,14 +410,20 @@ def create_search(data: Dict[str, Any]) -> int:
                     terms_list.append({"text": kw, "type": "include"})
         terms_json = json.dumps(terms_list, ensure_ascii=False)
 
+    raw_countries = data.get("countries") or ["DE"]
+    if isinstance(raw_countries, str):
+        raw_countries = [raw_countries]
+    countries_clean = [str(c).strip().upper() for c in raw_countries if str(c).strip()] or ["DE"]
+    countries_json = json.dumps(list(dict.fromkeys(countries_clean)), ensure_ascii=False)
+
     cursor.execute("""
     INSERT INTO searches (
         name, query, keywords, terms_json, case_sensitive, search_in_description,
         ocr_images, min_price, max_price, postal_code, radius,
         shipping_type, notify_telegram, notify_email, is_active,
         interval_minutes, created_at, platform, max_pages,
-        silent_initial_scan, notify_price_drop, exclude_wanted
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        silent_initial_scan, notify_price_drop, exclude_wanted, countries_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         data.get("name"),
         query_val,
@@ -425,7 +446,8 @@ def create_search(data: Dict[str, Any]) -> int:
         max(1, min(10, int(data.get("max_pages") or 2))),
         1 if data.get("silent_initial_scan", True) else 0,
         1 if data.get("notify_price_drop", True) else 0,
-        1 if data.get("exclude_wanted", True) else 0
+        1 if data.get("exclude_wanted", True) else 0,
+        countries_json
     ))
     search_id = cursor.lastrowid
     conn.commit()
@@ -460,6 +482,12 @@ def update_search(search_id: int, data: Dict[str, Any]):
                     terms_list.append({"text": kw, "type": "include"})
         terms_json = json.dumps(terms_list, ensure_ascii=False)
 
+    raw_countries = data.get("countries") or ["DE"]
+    if isinstance(raw_countries, str):
+        raw_countries = [raw_countries]
+    countries_clean = [str(c).strip().upper() for c in raw_countries if str(c).strip()] or ["DE"]
+    countries_json = json.dumps(list(dict.fromkeys(countries_clean)), ensure_ascii=False)
+
     cursor.execute("""
     UPDATE searches SET
         name = ?,
@@ -482,7 +510,8 @@ def update_search(search_id: int, data: Dict[str, Any]):
         max_pages = ?,
         silent_initial_scan = ?,
         notify_price_drop = ?,
-        exclude_wanted = ?
+        exclude_wanted = ?,
+        countries_json = ?
     WHERE id = ?
     """, (
         data.get("name"),
@@ -506,6 +535,7 @@ def update_search(search_id: int, data: Dict[str, Any]):
         1 if data.get("silent_initial_scan", True) else 0,
         1 if data.get("notify_price_drop", True) else 0,
         1 if data.get("exclude_wanted", True) else 0,
+        countries_json,
         search_id
     ))
     conn.commit()
@@ -672,8 +702,8 @@ def save_result_with_meta(result_data: Dict[str, Any]) -> Dict[str, Any]:
             status, notified_telegram, notified_email, found_at,
             published_date, price_history, platform, notes,
             deal_score_json, safety_score_json, negotiation_json,
-            is_online, is_reserved, last_seen_at, offline_detected_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_online, is_reserved, last_seen_at, offline_detected_at, country
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             result_data["search_id"],
             result_data["kleinanzeigen_id"],
@@ -703,7 +733,8 @@ def save_result_with_meta(result_data: Dict[str, Any]) -> Dict[str, Any]:
             1,
             1 if result_data.get("is_reserved") else 0,
             now_iso,
-            ""
+            "",
+            (result_data.get("country") or "DE").upper()
         ))
         res_id = cursor.lastrowid
         conn.commit()
@@ -1019,6 +1050,7 @@ def get_result_by_id(result_id: int) -> Optional[Dict[str, Any]]:
         d["negotiation"] = {}
     d["notes"] = d.get("notes") or ""
     d["platform"] = d.get("platform") or "kleinanzeigen"
+    d["country"] = (d.get("country") or "DE").upper()
     d["is_online"] = bool(d.get("is_online", 1))
     d["is_reserved"] = bool(d.get("is_reserved", 0))
     d["negotiable"] = bool(d.get("negotiable", 0))
@@ -1183,6 +1215,7 @@ def get_results(
 
         d["notes"] = d.get("notes") or ""
         d["platform"] = d.get("platform") or "kleinanzeigen"
+        d["country"] = (d.get("country") or "DE").upper()
         d["is_online"] = bool(d.get("is_online", 1))
         d["is_reserved"] = bool(d.get("is_reserved", 0))
         d["negotiable"] = bool(d.get("negotiable", 0))
@@ -1244,9 +1277,16 @@ def recheck_existing_results_for_search(search_id: int) -> Dict[str, int]:
             removed += 1
             continue
 
-        # 3. Plattform prüfen
+        # 3. Plattform & Land prüfen
         item_platform = r.get("platform", "kleinanzeigen")
         if search_platform != "both" and search_platform != item_platform:
+            cursor.execute("DELETE FROM results WHERE id = ?", (res_id,))
+            removed += 1
+            continue
+
+        allowed_countries = search.get("countries") or ["DE"]
+        item_country = (r.get("country") or "DE").upper()
+        if item_country not in allowed_countries:
             cursor.execute("DELETE FROM results WHERE id = ?", (res_id,))
             removed += 1
             continue
